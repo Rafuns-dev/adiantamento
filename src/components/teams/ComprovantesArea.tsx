@@ -40,6 +40,7 @@ export const ComprovantesArea: React.FC = () => {
     createComprovante,
     deleteComprovante,
     finalizeActivity,
+    darBaixaAmeta,
     logDownloadAuditoria,
     resolveAuthenticatedStorageUrl,
   } = useApp();
@@ -346,7 +347,7 @@ export const ComprovantesArea: React.FC = () => {
   const notaComprovantes = selectedNota
     ? comprovantes.filter((c) => c.notaId === selectedNota.id)
     : [];
-  const activeComprovantes = isAmetaTeam ? requestComprovantes : notaComprovantes;
+  const activeComprovantes = selectedRequest ? requestComprovantes : notaComprovantes;
 
   const totalSentAmount = activeComprovantes.reduce((acc, c) => acc + (c.valor || 0), 0);
   const totalStagedAmount = stagedItems.reduce((acc, s) => acc + s.valor, 0);
@@ -354,11 +355,39 @@ export const ComprovantesArea: React.FC = () => {
   const targetAmount = selectedNota?.valor || selectedRequest?.amountRequested || 0;
   const balanceDiff = targetAmount - totalCombinedAmount;
 
+  const [baixaModalOpen, setBaixaModalOpen] = useState(false);
+  const [baixaNote, setBaixaNote] = useState('');
+  const [baixaSubmitting, setBaixaSubmitting] = useState(false);
+
   const handleFinalizeActivity = () => {
     if (!selectedRequest) return;
     finalizeActivity(selectedRequest.id);
     setSelectedRequest(null);
     showToast(`Solicitação ${selectedRequest.code} finalizada com sucesso!`);
+  };
+
+  const handleDarBaixa = async () => {
+    if (!selectedRequest) return;
+    setBaixaSubmitting(true);
+    const totalExpenses = totalCombinedAmount;
+    const diff = (selectedRequest.amountRequested || 0) - totalExpenses;
+    const balanceType = diff > 0 ? 'saldo_a_devolver' : diff < 0 ? 'excedente' : 'zerado';
+    const balanceAmount = Math.abs(diff);
+
+    const ok = await darBaixaAmeta(selectedRequest.id, {
+      totalExpenses,
+      balanceType,
+      balanceAmount,
+      note: baixaNote,
+      pixKey: selectedRequest.pixKey
+    });
+    setBaixaSubmitting(false);
+    if (ok) {
+      setBaixaModalOpen(false);
+      setBaixaNote('');
+      setSelectedRequest(null);
+      showToast(`Baixa do adiantamento ${selectedRequest.code} concluída com sucesso!`);
+    }
   };
 
   return (
@@ -428,7 +457,10 @@ export const ComprovantesArea: React.FC = () => {
             </div>
           ) : (
             ametaRequestsList.map((req) => {
-              const countComp = comprovantes.filter((c) => c.requestId === req.id).length;
+              const reqCompList = comprovantes.filter((c) => c.requestId === req.id);
+              const countComp = reqCompList.length;
+              const totalCompVal = reqCompList.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
+              const cardDiff = (req.amountRequested || 0) - totalCompVal;
               return (
                 <div
                   key={req.id}
@@ -461,7 +493,7 @@ export const ComprovantesArea: React.FC = () => {
                       )}
                     </div>
 
-                    <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs space-y-1">
+                    <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 text-xs space-y-1.5">
                       <div className="flex justify-between">
                         <span className="text-slate-500">Valor Adiantamento:</span>
                         <span className="font-bold text-slate-900 tabular-nums">
@@ -469,8 +501,23 @@ export const ComprovantesArea: React.FC = () => {
                         </span>
                       </div>
                       <div className="flex justify-between">
-                        <span className="text-slate-500">Comprovantes anexados:</span>
-                        <span className="font-bold text-teal-700 tabular-nums">{countComp}</span>
+                        <span className="text-slate-500">Total Comprovado:</span>
+                        <span className="font-bold text-teal-700 tabular-nums">
+                          R$ {totalCompVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}{' '}
+                          <span className="text-[10px] font-normal text-slate-500">({countComp})</span>
+                        </span>
+                      </div>
+                      <div className="flex justify-between pt-1 border-t border-slate-200 font-semibold">
+                        <span className="text-slate-500">Saldo Calculado:</span>
+                        <span className={`tabular-nums font-bold ${
+                          cardDiff > 0 ? 'text-amber-700' : cardDiff < 0 ? 'text-purple-700' : 'text-emerald-700'
+                        }`}>
+                          {cardDiff > 0
+                            ? `R$ ${cardDiff.toFixed(2)} (Devolver)`
+                            : cardDiff < 0
+                            ? `R$ ${Math.abs(cardDiff).toFixed(2)} (Reembolso)`
+                            : 'R$ 0,00 (Zerado)'}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -1092,15 +1139,19 @@ export const ComprovantesArea: React.FC = () => {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Valor Solicitado:</span>
+                    <span className="text-slate-500 block">Valor Solicitado / Adiantado:</span>
                     <span className="font-extrabold text-slate-900 text-sm tabular-nums">
                       R$ {selectedRequest.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Período:</span>
-                    <span className="font-bold text-slate-800">
-                      {new Date(selectedRequest.startDate).toLocaleDateString('pt-BR')} a {new Date(selectedRequest.endDate).toLocaleDateString('pt-BR')}
+                    <span className="text-slate-500 block">Saldo Restante Atual:</span>
+                    <span className={`font-extrabold text-sm tabular-nums ${
+                      balanceDiff > 0 ? 'text-amber-600' : balanceDiff < 0 ? 'text-purple-600' : 'text-emerald-600'
+                    }`}>
+                      {balanceDiff >= 0
+                        ? `R$ ${balanceDiff.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                        : `R$ 0,00 (Excedeu R$ ${Math.abs(balanceDiff).toFixed(2)})`}
                     </span>
                   </div>
                   <div>
@@ -1108,6 +1159,42 @@ export const ComprovantesArea: React.FC = () => {
                     <span className="font-bold text-slate-800">{selectedRequest.destination}</span>
                   </div>
                 </div>
+
+                {/* Chave PIX e Comprovante de Pagamento do Adiantamento */}
+                <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-slate-100">
+                  {selectedRequest.pixKey && (
+                    <div className="inline-flex items-center gap-2 bg-emerald-50 text-emerald-800 border border-emerald-200 px-3 py-1.5 rounded-xl text-xs">
+                      <span className="font-semibold text-emerald-900">Chave PIX:</span>
+                      <span className="font-mono font-bold select-all">{selectedRequest.pixKey}</span>
+                    </div>
+                  )}
+
+                  {selectedRequest.advanceReceiptUrl && (
+                    <div className="inline-flex items-center gap-2 bg-teal-50 text-teal-800 border border-teal-200 px-3 py-1.5 rounded-xl text-xs">
+                      <span className="font-semibold text-teal-900">Comprovante Adiantamento:</span>
+                      <span className="truncate max-w-[180px] font-medium">{selectedRequest.advanceReceiptUrl}</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setViewingDoc({
+                            title: `Comprovante de Adiantamento - ${selectedRequest.code}`,
+                            fileName: selectedRequest.advanceReceiptUrl || 'comprovante.pdf',
+                            fileData: selectedRequest.advanceReceiptData,
+                            details: [
+                              { label: 'Vistoriador', value: selectedRequest.operatorName },
+                              { label: 'Valor Adiantado', value: `R$ ${selectedRequest.amountRequested.toFixed(2)}` },
+                              { label: 'Data', value: selectedRequest.advancePaidDate || 'Não informada' },
+                            ],
+                          })
+                        }
+                        className="ml-1 px-2 py-0.5 bg-teal-600 hover:bg-teal-500 text-white rounded text-[11px] font-bold"
+                      >
+                        Visualizar
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 {selectedRequest.activities && (
                   <div>
                     <span className="text-slate-500 block">Atividades Planejadas:</span>
@@ -1465,18 +1552,22 @@ export const ComprovantesArea: React.FC = () => {
                           Balanço / Saldo:
                         </span>
                         {balanceDiff > 0 ? (
-                          <div className="bg-amber-950/60 border border-amber-800 text-amber-300 p-3.5 rounded-xl text-xs">
-                            <strong className="block text-sm font-bold mb-1">
+                          <div className="bg-amber-950/60 border border-amber-800 text-amber-300 p-3.5 rounded-xl text-xs space-y-1">
+                            <strong className="block text-sm font-bold">
                               Saldo a Devolver / Restante:
                             </strong>
-                            R$ {balanceDiff.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            <span className="text-base font-black">
+                              R$ {balanceDiff.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </span>
                           </div>
                         ) : balanceDiff < 0 ? (
-                          <div className="bg-indigo-950/60 border border-indigo-800 text-indigo-300 p-3.5 rounded-xl text-xs">
-                            <strong className="block text-sm font-bold mb-1">
+                          <div className="bg-indigo-950/60 border border-indigo-800 text-indigo-300 p-3.5 rounded-xl text-xs space-y-1">
+                            <strong className="block text-sm font-bold">
                               Reembolso Devido:
                             </strong>
-                            R$ {Math.abs(balanceDiff).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            <span className="text-base font-black">
+                              R$ {Math.abs(balanceDiff).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </span>
                           </div>
                         ) : (
                           <div className="bg-teal-950/60 border border-teal-800 text-teal-300 p-3.5 rounded-xl text-xs font-bold">
@@ -1484,28 +1575,185 @@ export const ComprovantesArea: React.FC = () => {
                           </div>
                         )}
                       </div>
+
+                      {/* Barra de Progresso e Aviso de Ultrapassagem */}
+                      <div className="space-y-1.5 pt-2">
+                        <div className="flex justify-between text-[11px] text-slate-400 font-semibold">
+                          <span>Progresso do Gasto</span>
+                          <span>
+                            {selectedRequest.amountRequested > 0
+                              ? Math.round((totalCombinedAmount / selectedRequest.amountRequested) * 100)
+                              : 0}
+                            %
+                          </span>
+                        </div>
+                        <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
+                          <div
+                            className={`h-full transition-all ${
+                              totalCombinedAmount > selectedRequest.amountRequested
+                                ? 'bg-red-500'
+                                : totalCombinedAmount === selectedRequest.amountRequested
+                                ? 'bg-teal-400'
+                                : 'bg-teal-500'
+                            }`}
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                selectedRequest.amountRequested > 0
+                                  ? (totalCombinedAmount / selectedRequest.amountRequested) * 100
+                                  : 0
+                              )}%`,
+                            }}
+                          />
+                        </div>
+                        {totalCombinedAmount > selectedRequest.amountRequested && (
+                          <div className="bg-red-950/80 border border-red-700 text-red-200 p-2 rounded-lg text-[11px] font-bold flex items-center gap-1.5 mt-2">
+                            <span>Atenção: O total dos comprovantes ultrapassou o adiantamento em R$ {(totalCombinedAmount - selectedRequest.amountRequested).toFixed(2)}!</span>
+                          </div>
+                        )}
+                      </div>
                     </div>
 
                     {selectedRequest.status !== 'Finalizado' && (
-                      <button
-                        type="button"
-                        onClick={handleFinalizeActivity}
-                        className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-teal-900/40 transition-all flex items-center justify-center gap-2"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>{isAdmin ? 'Concluir / Finalizar Conferência' : 'Finalizar Atividade'}</span>
-                      </button>
+                      <div className="space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setBaixaModalOpen(true)}
+                          className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-teal-900/40 transition-all flex items-center justify-center gap-2"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>Dar Baixa no Adiantamento</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleFinalizeActivity}
+                          className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5"
+                        >
+                          <span>{isAdmin ? 'Apenas Concluir Conferência' : 'Apenas Finalizar Atividade'}</span>
+                        </button>
+                      </div>
                     )}
 
                     {selectedRequest.status === 'Finalizado' && (
                       <div className="w-full py-3 bg-teal-900/60 border border-teal-700 text-teal-300 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>{isAdmin ? 'Conferência Concluída' : 'Atividade Finalizada'}</span>
+                        <span>Adiantamento com Baixa Realizada e Finalizado</span>
                       </div>
                     )}
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Baixa de Adiantamento */}
+      {baixaModalOpen && selectedRequest && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg p-6 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="font-extrabold text-slate-900 text-lg">Dar Baixa no Adiantamento</h3>
+                <p className="text-xs text-slate-500">
+                  {selectedRequest.code} • {selectedRequest.operatorName}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBaixaModalOpen(false)}
+                className="text-slate-400 hover:text-slate-600 text-lg"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2 text-xs">
+              <span className="font-bold uppercase tracking-wider text-slate-700 block text-[11px]">
+                Cálculo Automático do Saldo
+              </span>
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div>
+                  <span className="text-slate-500 block">Total Adiantado:</span>
+                  <span className="font-extrabold text-slate-900 text-sm">
+                    R$ {selectedRequest.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">Total Comprovado:</span>
+                  <span className="font-extrabold text-teal-700 text-sm">
+                    R$ {totalCombinedAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                  </span>
+                </div>
+              </div>
+              <div
+                className={`mt-2 p-3 rounded-lg border ${
+                  balanceDiff > 0
+                    ? 'bg-amber-50 border-amber-200 text-amber-900'
+                    : balanceDiff < 0
+                    ? 'bg-purple-50 border-purple-200 text-purple-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                }`}
+              >
+                <span className="font-bold uppercase text-[10px] block">
+                  {balanceDiff > 0
+                    ? 'Saldo a Devolver pelo Vistoriador'
+                    : balanceDiff < 0
+                    ? 'Reembolso Devido ao Vistoriador'
+                    : 'Contas Zeradas'}
+                </span>
+                <span className="font-black text-base">
+                  R$ {Math.abs(balanceDiff).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                </span>
+                <p className="text-[11px] mt-1 font-medium">
+                  {balanceDiff > 0
+                    ? 'A solicitação irá para "Aguardando devolução de saldo".'
+                    : balanceDiff < 0
+                    ? 'A solicitação irá para "Aguardando aprovação de reembolso" e o financeiro efetuará o pagamento via PIX.'
+                    : 'As despesas conferem exatamente com o adiantamento. O status será "Finalizado".'}
+                </p>
+              </div>
+            </div>
+
+            {selectedRequest.pixKey && balanceDiff < 0 && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 text-xs flex items-center justify-between">
+                <div>
+                  <span className="font-bold text-emerald-900 block text-[11px]">Chave PIX para Reembolso:</span>
+                  <span className="font-mono text-emerald-800 font-bold">{selectedRequest.pixKey}</span>
+                </div>
+              </div>
+            )}
+
+            <div>
+              <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5 text-xs">
+                Observações da Baixa (Opcional)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="Ex: Todas as vistorias concluídas e comprovantes conferidos."
+                value={baixaNote}
+                onChange={(e) => setBaixaNote(e.target.value)}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+              />
+            </div>
+
+            <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setBaixaModalOpen(false)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={baixaSubmitting}
+                onClick={handleDarBaixa}
+                className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-md flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{baixaSubmitting ? 'Registrando...' : 'Confirmar e Dar Baixa'}</span>
+              </button>
             </div>
           </div>
         </div>

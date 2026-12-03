@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { AdvanceRequest } from '../types';
-import { X, CheckCircle, Clock, Shield, User, FileText, DollarSign } from 'lucide-react';
+import { X, CheckCircle, Clock, Shield, User, FileText, DollarSign, KeyRound, Eye, Receipt } from 'lucide-react';
+import { DocumentViewerModal } from './DocumentViewerModal';
 
 interface TimelineModalProps {
   request: AdvanceRequest;
@@ -8,6 +9,13 @@ interface TimelineModalProps {
 }
 
 export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }) => {
+  const [viewingDoc, setViewingDoc] = useState<{
+    title: string;
+    fileName: string;
+    fileData?: string;
+    details?: Array<{ label: string; value: string }>;
+  } | null>(null);
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
@@ -38,7 +46,9 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
                 <span className="font-semibold text-slate-800">{request.operatorName}</span>
               </div>
               <div>
-                <span className="text-slate-500 block text-xs">Valor Solicitado</span>
+                <span className="text-slate-500 block text-xs">
+                  {request.requestType === 'reembolso' ? 'Valor do Reembolso' : 'Valor Solicitado'}
+                </span>
                 <span className="font-semibold text-teal-600">
                   {request.amountRequested > 0
                     ? `R$ ${request.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
@@ -61,7 +71,78 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
                   <span className="font-semibold text-teal-700">{request.project}</span>
                 </div>
               )}
+              {request.pixKey && (
+                <div>
+                  <span className="text-slate-500 block text-xs">Chave PIX</span>
+                  <span className="font-mono font-bold text-emerald-700 select-all">{request.pixKey}</span>
+                </div>
+              )}
             </div>
+
+            {/* Advance Voucher Button */}
+            {request.advanceReceiptUrl && (
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs bg-white p-2.5 rounded-lg border">
+                <div className="flex items-center gap-2">
+                  <Receipt className="w-4 h-4 text-teal-600 shrink-0" />
+                  <span className="text-slate-700 font-medium truncate max-w-xs">
+                    Comprovante de Adiantamento: <strong>{request.advanceReceiptUrl}</strong>
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setViewingDoc({
+                      title: `Comprovante de Adiantamento - ${request.code}`,
+                      fileName: request.advanceReceiptUrl || 'comprovante.pdf',
+                      fileData: request.advanceReceiptData,
+                      details: [
+                        { label: 'Favorecido', value: request.operatorName },
+                        { label: 'Valor', value: `R$ ${request.amountRequested.toFixed(2)}` },
+                        { label: 'Data', value: request.advancePaidDate || 'Não informada' },
+                      ],
+                    })
+                  }
+                  className="px-2.5 py-1 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                >
+                  <Eye className="w-3.5 h-3.5" /> Visualizar
+                </button>
+              </div>
+            )}
+
+            {/* Reimbursement Details */}
+            {request.reimbursement && (
+              <div className="pt-2 border-t border-slate-200 flex items-center justify-between text-xs bg-purple-50/70 p-2.5 rounded-lg border border-purple-200">
+                <div>
+                  <span className="font-bold text-purple-900 block">
+                    Reembolso: R$ {request.reimbursement.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} ({request.reimbursement.status})
+                  </span>
+                  {request.reimbursement.pixKey && (
+                    <span className="text-[11px] text-purple-800 font-mono">PIX: {request.reimbursement.pixKey}</span>
+                  )}
+                </div>
+                {request.reimbursement.paymentReceiptUrl && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setViewingDoc({
+                        title: `Comprovante de Reembolso - ${request.code}`,
+                        fileName: request.reimbursement?.paymentReceiptUrl || 'reembolso.pdf',
+                        fileData: request.reimbursement?.paymentReceiptData,
+                        details: [
+                          { label: 'Favorecido', value: request.operatorName },
+                          { label: 'Valor Quitado', value: `R$ ${request.reimbursement?.amount.toFixed(2)}` },
+                          { label: 'Data', value: request.reimbursement?.paidDate || 'Hoje' },
+                        ],
+                      })
+                    }
+                    className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shrink-0"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Ver Comprovante
+                  </button>
+                )}
+              </div>
+            )}
+
             {request.activities && (
               <div className="pt-3 border-t border-slate-200">
                 <span className="text-slate-500 block text-xs font-semibold mb-1">
@@ -130,6 +211,16 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
           </button>
         </div>
       </div>
+
+      {viewingDoc && (
+        <DocumentViewerModal
+          title={viewingDoc.title}
+          fileName={viewingDoc.fileName}
+          fileData={viewingDoc.fileData}
+          details={viewingDoc.details}
+          onClose={() => setViewingDoc(null)}
+        />
+      )}
     </div>
   );
 };

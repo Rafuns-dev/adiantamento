@@ -1,28 +1,84 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { FilePlus, MapPin, Calendar, DollarSign, FileText, CheckCircle2, AlertCircle } from 'lucide-react';
+import {
+  FilePlus,
+  MapPin,
+  Calendar,
+  DollarSign,
+  FileText,
+  CheckCircle2,
+  AlertCircle,
+  KeyRound,
+  RotateCcw,
+  Sparkles,
+  Receipt,
+} from 'lucide-react';
+import { AdvanceRequest } from '../../types';
 
 interface NewRequestProps {
   setCurrentTab: (tab: string) => void;
+  editingRequest?: AdvanceRequest | null;
+  onCloseEdit?: () => void;
 }
 
-export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) => {
-  const { createRequest, currentUser } = useApp();
+export const NewRequestModal: React.FC<NewRequestProps> = ({
+  setCurrentTab,
+  editingRequest,
+  onCloseEdit,
+}) => {
+  const { createRequest, updateRequest, currentUser } = useApp();
 
-  const [destination, setDestination] = useState('');
-  const [startDate, setStartDate] = useState('');
-  const [endDate, setEndDate] = useState('');
-  const [project, setProject] = useState<'Ericsson' | 'Nokia' | ''>('');
-  const [purpose, setPurpose] = useState('');
-  const [activities, setActivities] = useState('');
-  const [description, setDescription] = useState('');
+  const isEditing = Boolean(editingRequest);
+  const isVistoriadorAmeta = currentUser?.role === 'vistoria_ameta';
+
+  const [requestType, setRequestType] = useState<'adiantamento' | 'reembolso'>(
+    editingRequest?.requestType || 'adiantamento'
+  );
+  const [destination, setDestination] = useState(editingRequest?.destination || '');
+  const [startDate, setStartDate] = useState(editingRequest?.startDate || '');
+  const [endDate, setEndDate] = useState(editingRequest?.endDate || '');
+  const [project, setProject] = useState<'Ericsson' | 'Nokia' | ''>(
+    editingRequest?.project || ''
+  );
+  const [purpose, setPurpose] = useState(editingRequest?.purpose || '');
+  const [pixKey, setPixKey] = useState(editingRequest?.pixKey || '');
+  const [amountInput, setAmountInput] = useState(
+    editingRequest?.amountRequested && editingRequest.amountRequested > 0
+      ? String(editingRequest.amountRequested)
+      : ''
+  );
+  const [activities, setActivities] = useState(editingRequest?.activities || '');
+  const [description, setDescription] = useState(editingRequest?.description || '');
+  const [adjustNote, setAdjustNote] = useState('');
   const [formError, setFormError] = useState('');
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [successMessage, setSuccessMessage] = useState(false);
 
-  if (!currentUser) return null;
+  useEffect(() => {
+    if (editingRequest) {
+      setRequestType(editingRequest.requestType || 'adiantamento');
+      setDestination(editingRequest.destination);
+      setStartDate(editingRequest.startDate);
+      setEndDate(editingRequest.endDate);
+      setProject(editingRequest.project || '');
+      setPurpose(editingRequest.purpose);
+      setPixKey(editingRequest.pixKey || '');
+      setAmountInput(
+        editingRequest.amountRequested > 0 ? String(editingRequest.amountRequested) : ''
+      );
+      setActivities(editingRequest.activities || '');
+      setDescription(editingRequest.description || '');
+      // Get coordinator's adjustment note
+      const returnHistory = editingRequest.history.find(
+        (h) => h.statusAfter === 'Aguardando ajustes'
+      );
+      if (returnHistory?.comment) {
+        setAdjustNote(returnHistory.comment);
+      }
+    }
+  }, [editingRequest]);
 
-  const isVistoriadorAmeta = currentUser.role === 'vistoria_ameta';
+  if (!currentUser) return null;
 
   const handleSubmitClick = (e: React.FormEvent) => {
     e.preventDefault();
@@ -35,23 +91,62 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
       setFormError('Por favor, selecione o Projeto (Ericsson ou Nokia).');
       return;
     }
+    if (isVistoriadorAmeta && !pixKey.trim()) {
+      setFormError('Por favor, informe sua Chave PIX para recebimento.');
+      return;
+    }
+    if (requestType === 'reembolso' && !pixKey.trim()) {
+      setFormError('Informe a chave PIX para crédito do reembolso.');
+      return;
+    }
     if (isVistoriadorAmeta && !activities.trim()) {
-      setFormError('Informe as atividades que justificam o adiantamento.');
+      setFormError('Informe as atividades que justificam a solicitação.');
       return;
     }
     setShowConfirmModal(true);
   };
 
-  const confirmAndSend = () => {
+  const confirmAndSend = async () => {
+    const parsedAmount = parseFloat(amountInput) || 0;
+
+    if (isEditing && editingRequest) {
+      await updateRequest(
+        editingRequest.id,
+        {
+          requestType,
+          destination,
+          startDate,
+          endDate,
+          project: !isVistoriadorAmeta && project ? project : undefined,
+          pixKey: pixKey.trim() || undefined,
+          purpose,
+          description,
+          activities: activities.trim() || undefined,
+          amountRequested: parsedAmount,
+        },
+        true, // resubmit: sets status back to 'Solicitação enviada'
+        'Ajustes solicitados pelo Coordenador foram realizados e solicitação reenviada.'
+      );
+      setShowConfirmModal(false);
+      setSuccessMessage(true);
+      setTimeout(() => {
+        if (onCloseEdit) onCloseEdit();
+        setCurrentTab(isVistoriadorAmeta ? 'ameta-requests' : 'op-requests');
+      }, 1400);
+      return;
+    }
+
     createRequest({
       project: !isVistoriadorAmeta && project ? project : undefined,
+      requestType,
+      pixKey: pixKey.trim() || undefined,
       destination,
       startDate,
       endDate,
       purpose,
       description,
       activities: activities.trim() || undefined,
-      amountRequested: 0,
+      amountRequested: parsedAmount,
     });
     setShowConfirmModal(false);
     setSuccessMessage(true);
@@ -66,13 +161,25 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
       <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex items-center justify-between">
         <div>
           <h2 className="text-xl font-extrabold text-slate-900 flex items-center gap-2">
-            <FilePlus className="w-6 h-6 text-teal-600" />
-            <span>Nova Solicitação de Adiantamento</span>
+            {isEditing ? (
+              <RotateCcw className="w-6 h-6 text-amber-600" />
+            ) : (
+              <FilePlus className="w-6 h-6 text-teal-600" />
+            )}
+            <span>
+              {isEditing
+                ? `Ajustar e Reenviar Solicitação (${editingRequest?.code})`
+                : requestType === 'reembolso'
+                ? 'Nova Solicitação de Reembolso'
+                : 'Nova Solicitação de Adiantamento'}
+            </span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            {isVistoriadorAmeta
-              ? 'Informe destino, período e detalhe as atividades que justificam o adiantamento.'
-              : 'Preencha os dados da viagem e seus acionamentos. O valor será definido pelo Coordenador.'}
+            {isEditing
+              ? 'Faça os ajustes solicitados pelo Coordenador e reenvie para nova análise.'
+              : isVistoriadorAmeta
+              ? 'Informe destino, período, sua chave PIX e detalhe as atividades que justificam a solicitação.'
+              : 'Preencha os dados da viagem e seus site IDs. O valor será analisado pelo Coordenador.'}
           </p>
         </div>
         <div className="text-right hidden sm:block">
@@ -83,15 +190,72 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
         </div>
       </div>
 
+      {/* Adjustment Reason Banner when Editing */}
+      {isEditing && adjustNote && (
+        <div className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-2xl flex items-start gap-3">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-1">
+            <span className="font-extrabold block text-amber-900 uppercase tracking-wider text-[11px]">
+              Ajuste Solicitado pelo Coordenador:
+            </span>
+            <p className="text-slate-800 font-medium whitespace-pre-line leading-relaxed">
+              {adjustNote}
+            </p>
+          </div>
+        </div>
+      )}
+
       {successMessage && (
         <div className="bg-teal-50 border border-teal-200 text-teal-800 p-4 rounded-2xl flex items-center gap-3">
           <CheckCircle2 className="w-5 h-5 text-teal-600 shrink-0" />
-          <span className="text-sm font-semibold">Solicitação criada com sucesso! Redirecionando...</span>
+          <span className="text-sm font-semibold">
+            {isEditing
+              ? 'Solicitação ajustada e reenviada com sucesso!'
+              : 'Solicitação criada com sucesso! Redirecionando...'}
+          </span>
         </div>
       )}
 
       {/* Form */}
       <form onSubmit={handleSubmitClick} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 sm:p-8 space-y-6">
+        {/* Request Type Selector (Adiantamento vs Reembolso) */}
+        <div>
+          <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+            Tipo de Solicitação <span className="text-red-500">*</span>
+          </label>
+          <div className="grid grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setRequestType('adiantamento')}
+              className={`py-3 px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+                requestType === 'adiantamento'
+                  ? 'bg-teal-600 border-teal-600 text-white shadow-sm'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <DollarSign className="w-4 h-4" />
+              <span>Adiantamento de Viagem</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRequestType('reembolso')}
+              className={`py-3 px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+                requestType === 'reembolso'
+                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
+                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Receipt className="w-4 h-4" />
+              <span>Solicitação de Reembolso</span>
+            </button>
+          </div>
+          {requestType === 'reembolso' && (
+            <p className="text-[11px] text-indigo-700 mt-2 font-medium bg-indigo-50 border border-indigo-100 rounded-lg p-2.5">
+              Utilize o <strong>Reembolso</strong> quando as despesas de viagem já foram realizadas e você precisa do ressarcimento financeiro via PIX.
+            </p>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 gap-6">
           {/* Destination */}
           <div>
@@ -152,82 +316,167 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
             </div>
           </div>
 
-          {/* Projeto (Vistoriador Externo) */}
-          {!isVistoriadorAmeta && (
-            <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
-                Projeto <span className="text-red-500">*</span>
-              </label>
-              <div className="grid grid-cols-2 gap-3">
-                {(['Ericsson', 'Nokia'] as const).map(opt => (
-                  <button
-                    key={opt}
-                    type="button"
-                    onClick={() => {
-                      setProject(opt);
-                      if (formError) setFormError('');
-                    }}
-                    className={`py-3 px-4 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all ${
-                      project === opt
-                        ? 'bg-teal-600 border-teal-600 text-white shadow-sm'
-                        : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {opt}
-                  </button>
-                ))}
+          {requestType === 'reembolso' ? (
+            <>
+              {/* Reembolso: Valor, Chave PIX e Atividades */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                  Valor Total do Reembolso Solicitado (R$) <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400 font-bold text-sm">
+                    R$
+                  </span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required
+                    placeholder="0.00"
+                    value={amountInput}
+                    onChange={e => setAmountInput(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+                  />
+                </div>
               </div>
-            </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                  Chave PIX para Recebimento <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
+                    <KeyRound className="w-4 h-4" />
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ex: CPF, CNPJ, Celular, E-mail ou Chave Aleatória"
+                    value={pixKey}
+                    onChange={e => setPixKey(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              <div className="bg-indigo-50/50 border border-indigo-200 p-4 rounded-xl space-y-2">
+                <label className="block text-xs font-bold uppercase tracking-wider text-indigo-900">
+                  Atividades para Justificar o Reembolso <span className="text-red-500">*</span>
+                </label>
+                <textarea
+                  rows={4}
+                  required
+                  placeholder="Descreva detalhadamente as atividades realizadas que justificam o reembolso..."
+                  value={activities}
+                  onChange={e => setActivities(e.target.value)}
+                  className="w-full px-4 py-3 bg-white border border-indigo-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                />
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Projeto (Vistoriador Externo) */}
+              {!isVistoriadorAmeta && (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                    Projeto <span className="text-red-500">*</span>
+                  </label>
+                  <div className="grid grid-cols-2 gap-3">
+                    {(['Ericsson', 'Nokia'] as const).map(opt => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => {
+                          setProject(opt);
+                          if (formError) setFormError('');
+                        }}
+                        className={`py-3 px-4 rounded-xl border text-sm font-bold flex items-center justify-center gap-2 transition-all ${
+                          project === opt
+                            ? 'bg-teal-600 border-teal-600 text-white shadow-sm'
+                            : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Acionamentos / Finalidade */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                  Coloque seus site IDs <span className="text-red-500">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Ex: Site IDs / Acionamento #104"
+                  value={purpose}
+                  onChange={e => setPurpose(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                />
+              </div>
+
+              {/* Chave PIX (Obrigatório para Vistoriador AMETA) */}
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                    Chave PIX para Recebimento {isVistoriadorAmeta && <span className="text-red-500">*</span>}
+                  </label>
+                  {isVistoriadorAmeta && (
+                    <span className="text-[10px] font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
+                      Obrigatório Vistoriador AMETA
+                    </span>
+                  )}
+                </div>
+                <div className="relative">
+                  <span className="absolute inset-y-0 left-0 pl-3.5 flex items-center text-slate-400">
+                    <KeyRound className="w-4 h-4" />
+                  </span>
+                  <input
+                    type="text"
+                    required={isVistoriadorAmeta}
+                    placeholder="Ex: CPF, CNPJ, Celular, E-mail ou Chave Aleatória"
+                    value={pixKey}
+                    onChange={e => setPixKey(e.target.value)}
+                    className="w-full pl-10 pr-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                  />
+                </div>
+              </div>
+
+              {/* Activities Justification (required for Vistoriador AMETA) */}
+              {isVistoriadorAmeta && (
+                <div className="bg-teal-50/50 border border-teal-200 p-4 rounded-xl space-y-2">
+                  <label className="block text-xs font-bold uppercase tracking-wider text-teal-900">
+                    Atividades para Justificar o Adiantamento <span className="text-red-500">*</span>
+                  </label>
+                  <textarea
+                    rows={4}
+                    required
+                    placeholder="Descreva detalhadamente as atividades realizadas que justificam os valores..."
+                    value={activities}
+                    onChange={e => setActivities(e.target.value)}
+                    className="w-full px-4 py-3 bg-white border border-teal-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
+              )}
+
+              {/* Description */}
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
+                  {isVistoriadorAmeta ? 'Observações Complementares' : 'Descrição da Necessidade / Observações'}
+                </label>
+                <textarea
+                  rows={3}
+                  placeholder="Ex: Hospedagem, combustível, alimentação..."
+                  value={description}
+                  onChange={e => setDescription(e.target.value)}
+                  className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
+                />
+              </div>
+            </>
           )}
-
-          {/* Acionamentos / Finalidade */}
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
-              Coloque seus site IDs <span className="text-red-500">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="Ex: Site IDs / Acionamento #104"
-              value={purpose}
-              onChange={e => setPurpose(e.target.value)}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
-            />
-          </div>
-
-          {/* Activities Justification (required for Vistoriador AMETA) */}
-          {isVistoriadorAmeta && (
-            <div className="bg-teal-50/50 border border-teal-200 p-4 rounded-xl space-y-2">
-              <label className="block text-xs font-bold uppercase tracking-wider text-teal-900">
-                Atividades para Justificar o Adiantamento <span className="text-red-500">*</span>
-              </label>
-              <textarea
-                rows={4}
-                required
-                placeholder="Descreva detalhadamente as atividades que serão realizadas para justificar o adiantamento (ex: vistorias em campo, conferência técnica, deslocamentos, coleta de evidências)..."
-                value={activities}
-                onChange={e => setActivities(e.target.value)}
-                className="w-full px-4 py-3 bg-white border border-teal-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500"
-              />
-              <p className="text-[11px] text-teal-800">
-                * Para o perfil Vistoriador AMETA, não é necessário informar valor nesta solicitação; apenas descreva as atividades que justificam o adiantamento.
-              </p>
-            </div>
-          )}
-
-          {/* Description */}
-          <div>
-            <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-2">
-              {isVistoriadorAmeta ? 'Observações Complementares' : 'Descrição da Necessidade do Adiantamento'}
-            </label>
-            <textarea
-              rows={3}
-              placeholder="Ex: Hospedagem, combustível, alimentação, almoço, pedágios e demais despesas necessárias durante a viagem."
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              className="w-full px-4 py-3 bg-slate-50 border border-slate-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-teal-500 focus:bg-white"
-            />
-          </div>
         </div>
 
         {formError && (
@@ -240,16 +489,23 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
         <div className="flex items-center justify-end gap-3 pt-4 border-t border-slate-100">
           <button
             type="button"
-            onClick={() => setCurrentTab(isVistoriadorAmeta ? 'ameta-dashboard' : 'op-requests')}
+            onClick={() => {
+              if (onCloseEdit) {
+                onCloseEdit();
+              } else {
+                setCurrentTab(isVistoriadorAmeta ? 'ameta-dashboard' : 'op-requests');
+              }
+            }}
             className="px-5 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-sm font-semibold transition-colors"
           >
             Cancelar
           </button>
           <button
             type="submit"
-            className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold shadow-lg shadow-teal-900/30 transition-all"
+            className="px-6 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-sm font-bold shadow-lg shadow-teal-900/30 transition-all flex items-center gap-2"
           >
-            Enviar Solicitação
+            {isEditing ? <RotateCcw className="w-4 h-4" /> : null}
+            <span>{isEditing ? 'Salvar e Reenviar Solicitação' : 'Enviar Solicitação'}</span>
           </button>
         </div>
       </form>
@@ -263,12 +519,20 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
                 <CheckCircle2 className="w-6 h-6" />
               </div>
               <div>
-                <h3 className="font-extrabold text-slate-900 text-lg">Confirmar Envio</h3>
+                <h3 className="font-extrabold text-slate-900 text-lg">
+                  {isEditing ? 'Confirmar Reenvio com Ajustes' : 'Confirmar Envio'}
+                </h3>
                 <p className="text-xs text-slate-500">Revise os dados antes de enviar ao Coordenador / Financeiro.</p>
               </div>
             </div>
 
             <div className="bg-slate-50 rounded-xl p-4 space-y-2 text-sm border border-slate-200">
+              <div>
+                <span className="text-slate-500 text-xs">Tipo de Solicitação:</span>
+                <p className="font-bold text-slate-900 capitalize">
+                  {requestType === 'reembolso' ? 'Solicitação de Reembolso' : 'Adiantamento de Viagem'}
+                </p>
+              </div>
               <div>
                 <span className="text-slate-500 text-xs">Destino:</span>
                 <p className="font-bold text-slate-900">{destination}</p>
@@ -289,8 +553,14 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
                   <p className="font-bold text-teal-700">{project}</p>
                 </div>
               )}
+              {pixKey && (
+                <div>
+                  <span className="text-slate-500 text-xs">Chave PIX:</span>
+                  <p className="font-bold text-slate-900 font-mono text-xs">{pixKey}</p>
+                </div>
+              )}
               <div>
-                <span className="text-slate-500 text-xs">Acionamentos:</span>
+                <span className="text-slate-500 text-xs">Site IDs:</span>
                 <p className="font-bold text-slate-900">{purpose}</p>
               </div>
               {activities.trim() && (
@@ -300,9 +570,11 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
                 </div>
               )}
               <div>
-                <span className="text-slate-500 text-xs">Valor do Adiantamento:</span>
+                <span className="text-slate-500 text-xs">Valor:</span>
                 <p className="text-xs font-semibold text-amber-700 mt-0.5">
-                  Será definido e retornado pelo Coordenador.
+                  {requestType === 'reembolso' && parseFloat(amountInput) > 0
+                    ? `R$ ${parseFloat(amountInput).toFixed(2)} (Reembolso)`
+                    : 'Será analisado e definido pelo Coordenador.'}
                 </p>
               </div>
             </div>
@@ -318,7 +590,7 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({ setCurrentTab }) =>
                 onClick={confirmAndSend}
                 className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-md"
               >
-                Confirmar e Enviar
+                {isEditing ? 'Confirmar Ajustes e Reenviar' : 'Confirmar e Enviar'}
               </button>
             </div>
           </div>

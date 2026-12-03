@@ -200,6 +200,8 @@ export interface AdvanceRequest {
   operatorName: string;
   requesterRole?: UserRole;
   project?: 'Ericsson' | 'Nokia';
+  requestType?: 'adiantamento' | 'reembolso';
+  pixKey?: string;
   destination: string;
   startDate: string;
   endDate: string;
@@ -214,6 +216,35 @@ export interface AdvanceRequest {
   invoice?: InvoiceData;
   payment?: PaymentData;
   accountability?: AccountabilityData;
+  advanceReceiptUrl?: string;
+  advanceReceiptData?: string;
+  advancePaidDate?: string;
+  reimbursement?: {
+    amount: number;
+    pixKey?: string;
+    date: string;
+    status: 'pendente' | 'pago';
+    paidDate?: string;
+    paymentMethod?: 'PIX' | 'Transferência Bancária';
+    paymentReceiptUrl?: string;
+    paymentReceiptData?: string;
+    note?: string;
+  };
+  darBaixaDetails?: {
+    date: string;
+    authorName: string;
+    totalExpenses: number;
+    balanceType: 'saldo_a_devolver' | 'excedente' | 'zerado';
+    balanceAmount: number;
+    note?: string;
+  };
+  discount?: {
+    descontado: boolean;
+    data: string;
+    porUid: string;
+    porNome: string;
+    observacao?: string;
+  };
   history: AuditLogEntry[];
 }
 

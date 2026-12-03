@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
+import { DocumentViewerModal } from '../DocumentViewerModal';
+import { prepareUploadFile } from '../../utils/fileHelpers';
 import {
   FileText,
   CheckCircle2,
@@ -14,6 +16,10 @@ import {
   X,
   Search,
   Camera,
+  Upload,
+  DollarSign,
+  KeyRound,
+  Receipt,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 
@@ -32,7 +38,15 @@ interface ReceivedRequestsProps {
 }
 
 export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, setCurrentTab }) => {
-  const { requests, approveRequest, rejectRequest, returnRequestForAdjustment, authorizeInvoice } = useApp();
+  const {
+    requests,
+    comprovantes,
+    approveRequest,
+    approveInternalAdvance,
+    rejectRequest,
+    returnRequestForAdjustment,
+    authorizeInvoice,
+  } = useApp();
 
   const isAuthNfTab = currentTab === 'fin-auth-nf';
 
@@ -41,9 +55,18 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
   const [modalAction, setModalAction] = useState<'approve' | 'reject' | 'return' | 'authorize' | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [approvedAmountInput, setApprovedAmountInput] = useState('');
+  const [advanceReceiptUrl, setAdvanceReceiptUrl] = useState('');
+  const [advanceReceiptData, setAdvanceReceiptData] = useState<string | undefined>(undefined);
+  const [readingReceipt, setReadingReceipt] = useState(false);
   const [nameFilter, setNameFilter] = useState('');
   const [selectedName, setSelectedName] = useState('todos');
   const [statusFilter, setStatusFilter] = useState('todos');
+  const [viewingDoc, setViewingDoc] = useState<{
+    title: string;
+    fileName: string;
+    fileData?: string;
+    details?: Array<{ label: string; value: string }>;
+  } | null>(null);
 
   const uniqueNames = Array.from(new Set(requests.map(r => r.operatorName))).sort((a, b) =>
     a.localeCompare(b, 'pt-BR')
@@ -68,6 +91,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     setModalAction(action);
     setCommentInput('');
     setApprovedAmountInput(req.amountRequested > 0 ? String(req.amountRequested) : '');
+    setAdvanceReceiptUrl('');
+    setAdvanceReceiptData(undefined);
   };
 
   const handleActionSubmit = (e: React.FormEvent) => {
@@ -80,7 +105,21 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
         alert('Informe o valor definido pelo Coordenador para esta solicitação.');
         return;
       }
-      approveRequest(activeModalReq.id, commentInput, parsedAmount);
+      if (activeModalReq.requesterRole === 'vistoria_ameta') {
+        const finalAmount = parsedAmount && parsedAmount > 0 ? parsedAmount : activeModalReq.amountRequested;
+        if (!finalAmount || finalAmount <= 0) {
+          alert('Informe o valor do adiantamento.');
+          return;
+        }
+        approveInternalAdvance(
+          activeModalReq.id,
+          finalAmount,
+          advanceReceiptUrl ? { fileName: advanceReceiptUrl, dataUrl: advanceReceiptData } : undefined,
+          commentInput
+        );
+      } else {
+        approveRequest(activeModalReq.id, commentInput, parsedAmount);
+      }
     } else if (modalAction === 'reject') {
       if (!commentInput) {
         alert('Informe a justificativa da rejeição.');
@@ -101,6 +140,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     setModalAction(null);
     setCommentInput('');
     setApprovedAmountInput('');
+    setAdvanceReceiptUrl('');
+    setAdvanceReceiptData(undefined);
   };
 
   return (
@@ -425,6 +466,174 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 </p>
               </div>
 
+              {/* Chave PIX do Solicitante */}
+              {detailReq.pixKey && (
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2.5">
+                    <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-emerald-900 block text-[11px] uppercase tracking-wider">
+                        Chave PIX Cadastrada
+                      </span>
+                      <span className="font-mono text-emerald-800 font-bold text-xs select-all">
+                        {detailReq.pixKey}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(detailReq.pixKey || '');
+                      alert('Chave PIX copiada!');
+                    }}
+                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-xs"
+                  >
+                    Copiar PIX
+                  </button>
+                </div>
+              )}
+
+              {/* Comprovante de Pagamento do Adiantamento (AMETA / Interno) */}
+              {detailReq.advanceReceiptUrl && (
+                <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5 flex items-center justify-between text-xs">
+                  <div className="flex items-center gap-2.5">
+                    <Receipt className="w-4 h-4 text-teal-600 shrink-0" />
+                    <div>
+                      <span className="font-bold text-teal-900 block text-[11px] uppercase tracking-wider">
+                        Comprovante do Adiantamento (AMETA)
+                      </span>
+                      <span className="text-teal-700 text-xs font-medium truncate block max-w-xs">
+                        {detailReq.advanceReceiptUrl}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setViewingDoc({
+                        title: `Comprovante de Adiantamento - ${detailReq.code}`,
+                        fileName: detailReq.advanceReceiptUrl || 'comprovante.pdf',
+                        fileData: detailReq.advanceReceiptData,
+                        details: [
+                          { label: 'Solicitante', value: detailReq.operatorName },
+                          { label: 'Valor Adiantado', value: `R$ ${detailReq.amountRequested.toFixed(2)}` },
+                          { label: 'Data', value: detailReq.advancePaidDate || 'Não informada' },
+                        ],
+                      });
+                    }}
+                    className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shadow-xs"
+                  >
+                    <Eye className="w-3.5 h-3.5" /> Ver Comprovante
+                  </button>
+                </div>
+              )}
+
+              {/* Cálculo Automático do Saldo para AMETA */}
+              {detailReq.requesterRole === 'vistoria_ameta' && (() => {
+                const reqComprovantes = comprovantes.filter(c => c.requestId === detailReq.id);
+                const totalComp = reqComprovantes.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
+                const diff = (detailReq.amountRequested || 0) - totalComp;
+                return (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700">
+                      <span className="flex items-center gap-1.5 text-teal-800">
+                        <DollarSign className="w-4 h-4 text-teal-600" />
+                        Cálculo Automático do Saldo (AMETA)
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-500 lowercase">
+                        {reqComprovantes.length} comprovante(s)
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
+                      <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                        <span className="text-[10px] text-slate-500 font-semibold uppercase block">Adiantado</span>
+                        <span className="font-extrabold text-slate-900 text-sm">
+                          R$ {detailReq.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                      <div className="bg-white p-2.5 rounded-lg border border-slate-200">
+                        <span className="text-[10px] text-slate-500 font-semibold uppercase block">Total Comprovado</span>
+                        <span className="font-extrabold text-teal-700 text-sm">
+                          R$ {totalComp.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                      <div className={`p-2.5 rounded-lg border ${
+                        diff > 0
+                          ? 'bg-amber-50 border-amber-200 text-amber-900'
+                          : diff < 0
+                          ? 'bg-purple-50 border-purple-200 text-purple-900'
+                          : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      }`}>
+                        <span className="text-[10px] font-bold uppercase block">
+                          {diff > 0 ? 'Saldo a Devolver' : diff < 0 ? 'Reembolso Devido' : 'Contas Zeradas'}
+                        </span>
+                        <span className="font-black text-sm">
+                          R$ {Math.abs(diff).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                        </span>
+                      </div>
+                    </div>
+                    {detailReq.darBaixaDetails && (
+                      <div className="mt-2 text-[11px] text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200 space-y-0.5">
+                        <span className="font-bold text-slate-800 block">
+                          Baixa concluída por {detailReq.darBaixaDetails.authorName} em{' '}
+                          {new Date(detailReq.darBaixaDetails.date).toLocaleDateString('pt-BR')}
+                        </span>
+                        {detailReq.darBaixaDetails.note && (
+                          <span className="block text-slate-600">Obs: {detailReq.darBaixaDetails.note}</span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Informações de Reembolso se houver */}
+              {detailReq.reimbursement && (
+                <div className="bg-purple-50 border border-purple-200 rounded-xl p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-purple-900 uppercase text-[11px] tracking-wider">
+                      Reembolso Solicitado
+                    </span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                      detailReq.reimbursement.status === 'pago' ? 'bg-emerald-100 text-emerald-800' : 'bg-purple-200 text-purple-800'
+                    }`}>
+                      {detailReq.reimbursement.status === 'pago' ? 'Reembolso Pago' : 'Reembolso Pendente'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between text-purple-950 font-semibold">
+                    <span>Valor do Reembolso:</span>
+                    <span className="text-sm font-black">
+                      R$ {detailReq.reimbursement.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                    </span>
+                  </div>
+                  {detailReq.reimbursement.pixKey && (
+                    <div className="text-[11px] text-purple-800 font-mono">
+                      PIX: {detailReq.reimbursement.pixKey}
+                    </div>
+                  )}
+                  {detailReq.reimbursement.paymentReceiptUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setViewingDoc({
+                          title: `Comprovante de Pagamento do Reembolso - ${detailReq.code}`,
+                          fileName: detailReq.reimbursement?.paymentReceiptUrl || 'reembolso.pdf',
+                          fileData: detailReq.reimbursement?.paymentReceiptData,
+                          details: [
+                            { label: 'Favorecido', value: detailReq.operatorName },
+                            { label: 'Valor', value: `R$ ${detailReq.reimbursement?.amount.toFixed(2)}` },
+                            { label: 'Data', value: detailReq.reimbursement?.paidDate || 'Hoje' },
+                          ],
+                        });
+                      }}
+                      className="mt-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shadow-xs"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Ver Comprovante do Reembolso
+                    </button>
+                  )}
+                </div>
+              )}
+
               {/* Histórico */}
               {detailReq.history.length > 0 && (
                 <div className="border-t border-slate-200 pt-4 space-y-2">
@@ -586,22 +795,101 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
 
             <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
               {modalAction === 'approve' && (
-                <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Valor Definido pelo Coordenador (R$){' '}
-                    {activeModalReq.amountRequested <= 0 && <span className="text-red-500">*</span>}
-                  </label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    required={activeModalReq.amountRequested <= 0}
-                    placeholder="Ex: 1500.00"
-                    value={approvedAmountInput}
-                    onChange={e => setApprovedAmountInput(e.target.value)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                  />
-                </div>
+                <>
+                  <div>
+                    <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                      Valor Definido pelo Coordenador (R$){' '}
+                      {activeModalReq.amountRequested <= 0 && <span className="text-red-500">*</span>}
+                    </label>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0.01"
+                      required={activeModalReq.amountRequested <= 0}
+                      placeholder="Ex: 1500.00"
+                      value={approvedAmountInput}
+                      onChange={e => setApprovedAmountInput(e.target.value)}
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                    />
+                  </div>
+
+                  {/* PIX Key display for AMETA surveyor */}
+                  {activeModalReq.requesterRole === 'vistoria_ameta' && activeModalReq.pixKey && (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between text-xs">
+                      <div className="flex items-center gap-2">
+                        <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <div>
+                          <span className="font-bold text-emerald-900 block text-[11px] uppercase tracking-wider">
+                            Chave PIX do Vistoriador
+                          </span>
+                          <span className="font-mono text-emerald-800 font-bold select-all text-xs">
+                            {activeModalReq.pixKey}
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(activeModalReq.pixKey || '');
+                          alert('Chave PIX copiada para a área de transferência!');
+                        }}
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold shadow-xs"
+                      >
+                        Copiar PIX
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Advance Voucher Upload for AMETA surveyor */}
+                  {activeModalReq.requesterRole === 'vistoria_ameta' && (
+                    <div className="space-y-1.5">
+                      <label className="block font-bold uppercase tracking-wider text-slate-700 text-[11px] flex items-center justify-between">
+                        <span>Anexar Comprovante do Adiantamento (PIX / Transferência)</span>
+                        {readingReceipt && <span className="text-teal-600 font-semibold lowercase">processando...</span>}
+                      </label>
+                      <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-teal-300 rounded-xl hover:border-teal-500 cursor-pointer bg-teal-50/50 transition-colors">
+                        <Upload className="w-4 h-4 text-teal-600" />
+                        <span className="text-xs text-slate-700 truncate font-semibold">
+                          {advanceReceiptUrl || 'Clique para anexar comprovante pago (PDF ou Imagem)'}
+                        </span>
+                        <input
+                          type="file"
+                          accept="image/*,application/pdf"
+                          className="hidden"
+                          onChange={async (e) => {
+                            const file = e.target.files?.[0];
+                            if (!file) return;
+                            setReadingReceipt(true);
+                            try {
+                              const prep = await prepareUploadFile(file);
+                              setAdvanceReceiptUrl(prep.file.name || file.name);
+                              setAdvanceReceiptData(prep.dataUrl);
+                            } catch (err: any) {
+                              alert(err.message || 'Erro ao carregar arquivo');
+                            } finally {
+                              setReadingReceipt(false);
+                            }
+                          }}
+                        />
+                      </label>
+                      {advanceReceiptUrl && (
+                        <div className="flex items-center justify-between text-[11px] text-teal-800 bg-teal-100/60 px-2.5 py-1.5 rounded-lg border border-teal-200">
+                          <span className="truncate">Anexo: <strong>{advanceReceiptUrl}</strong></span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAdvanceReceiptUrl('');
+                              setAdvanceReceiptData(undefined);
+                            }}
+                            className="text-red-600 hover:text-red-800 font-bold ml-2 shrink-0"
+                          >
+                            Remover
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
 
               <div>
@@ -632,6 +920,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                     setActiveModalReq(null);
                     setModalAction(null);
                     setApprovedAmountInput('');
+                    setAdvanceReceiptUrl('');
+                    setAdvanceReceiptData(undefined);
                   }}
                   className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
                 >
@@ -649,6 +939,17 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
             </form>
           </div>
         </div>
+      )}
+
+      {/* Visualizador de Documentos */}
+      {viewingDoc && (
+        <DocumentViewerModal
+          title={viewingDoc.title}
+          fileName={viewingDoc.fileName}
+          fileData={viewingDoc.fileData}
+          details={viewingDoc.details}
+          onClose={() => setViewingDoc(null)}
+        />
       )}
     </div>
   );

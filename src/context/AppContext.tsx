@@ -76,6 +76,8 @@ interface AppContextType {
   // Advance Request Actions
   createRequest: (data: {
     project?: 'Ericsson' | 'Nokia';
+    requestType?: 'adiantamento' | 'reembolso';
+    pixKey?: string;
     destination: string;
     startDate: string;
     endDate: string;
@@ -84,7 +86,54 @@ interface AppContextType {
     activities?: string;
     amountRequested?: number;
   }) => void;
+  updateRequest: (
+    id: string,
+    data: Partial<
+      Pick<
+        AdvanceRequest,
+        | 'destination'
+        | 'startDate'
+        | 'endDate'
+        | 'project'
+        | 'requestType'
+        | 'pixKey'
+        | 'purpose'
+        | 'description'
+        | 'activities'
+        | 'amountRequested'
+      >
+    >,
+    resubmit?: boolean,
+    adjustComment?: string
+  ) => Promise<boolean>;
   approveRequest: (id: string, comment?: string, approvedAmount?: number) => void;
+  approveInternalAdvance: (
+    id: string,
+    approvedAmount: number,
+    receipt?: { fileName: string; dataUrl?: string },
+    comment?: string
+  ) => Promise<boolean>;
+  darBaixaAmeta: (
+    id: string,
+    details: {
+      totalExpenses: number;
+      balanceType: 'saldo_a_devolver' | 'excedente' | 'zerado';
+      balanceAmount: number;
+      note?: string;
+      pixKey?: string;
+    }
+  ) => Promise<boolean>;
+  payReimbursement: (
+    id: string,
+    paymentInfo: {
+      amount: number;
+      date: string;
+      method: 'PIX' | 'Transferência Bancária';
+      receiptUrl?: string;
+      receiptData?: string;
+      note?: string;
+    }
+  ) => Promise<boolean>;
   rejectRequest: (id: string, reason: string) => void;
   returnRequestForAdjustment: (id: string, reason: string) => void;
   authorizeInvoice: (id: string, observation: string) => void;
@@ -103,6 +152,8 @@ interface AppContextType {
   approveReimbursement: (id: string) => void;
   finalizeAccountability: (id: string) => void;
   finalizeActivity: (requestId: string) => void;
+  setDiscount: (id: string, opts: { data: string; observacao?: string }) => Promise<boolean>;
+  undoDiscount: (id: string) => Promise<boolean>;
 
   // User Management
   addUser: (
@@ -399,7 +450,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const sendPasswordReset = async (email: string): Promise<void> => {
     try {
-      await sendPasswordResetEmail(auth, email.trim());
+      const actionCodeSettings = {
+        url: window.location.origin + '/?mode=login',
+        handleCodeInApp: true,
+      };
+      await sendPasswordResetEmail(auth, email.trim(), actionCodeSettings);
     } catch (err) {
       throw new Error(friendlyAuthError(err));
     }
@@ -566,6 +621,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const createRequest = (data: {
     project?: 'Ericsson' | 'Nokia';
+    requestType?: 'adiantamento' | 'reembolso';
+    pixKey?: string;
     destination: string;
     startDate: string;
     endDate: string;
@@ -577,13 +634,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser) return;
     const newCode = nextRequestCode();
     const now = new Date().toISOString();
+    const reqType = data.requestType || 'adiantamento';
     const newReq: AdvanceRequest = {
       id: 'req-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
       code: newCode,
       operatorId: currentUser.id,
       operatorName: currentUser.name,
       requesterRole: currentUser.role,
+      requestType: reqType,
       ...(data.project ? { project: data.project } : {}),
+      ...(data.pixKey ? { pixKey: data.pixKey.trim() } : {}),
       destination: data.destination,
       startDate: data.startDate,
       endDate: data.endDate,
@@ -591,7 +651,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       description: data.description,
       activities: data.activities,
       amountRequested: data.amountRequested ?? 0,
-      status: 'Solicitação enviada',
+      status: reqType === 'reembolso' ? 'Aguardando aprovação de reembolso' : 'Solicitação enviada',
       createdAt: now,
       history: [
         {
@@ -600,18 +660,265 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           authorId: currentUser.id,
           authorName: currentUser.name,
           authorRole: currentUser.role,
-          title: 'Solicitação Criada e Enviada',
-          comment: data.activities ? `Atividades: ${data.activities}` : undefined,
-          statusAfter: 'Solicitação enviada',
+          title: reqType === 'reembolso' ? 'Solicitação de Reembolso Enviada' : 'Solicitação Criada e Enviada',
+          comment: [
+            data.activities ? `Atividades: ${data.activities}` : '',
+            data.pixKey ? `Chave PIX: ${data.pixKey}` : '',
+          ].filter(Boolean).join(' — ') || undefined,
+          statusAfter: reqType === 'reembolso' ? 'Aguardando aprovação de reembolso' : 'Solicitação enviada',
         },
       ],
     };
+    if (reqType === 'reembolso' && (data.amountRequested ?? 0) > 0) {
+      newReq.reimbursement = {
+        amount: data.amountRequested ?? 0,
+        pixKey: data.pixKey,
+        date: now.substring(0, 10),
+        status: 'pendente',
+      };
+    }
     void persistRequest(newReq);
     addNotification(
-      'Nova Solicitação',
-      `Solicitação ${newCode} de ${currentUser.name} enviada para análise.`,
+      reqType === 'reembolso' ? 'Nova Solicitação de Reembolso' : 'Nova Solicitação',
+      `Solicitação ${newCode} (${reqType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}) de ${currentUser.name} enviada para análise.`,
       { recipientRoles: ['admin', 'financeiro'] }
     );
+  };
+
+  const updateRequest = async (
+    id: string,
+    data: Partial<
+      Pick<
+        AdvanceRequest,
+        | 'destination'
+        | 'startDate'
+        | 'endDate'
+        | 'project'
+        | 'requestType'
+        | 'pixKey'
+        | 'purpose'
+        | 'description'
+        | 'activities'
+        | 'amountRequested'
+      >
+    >,
+    resubmit?: boolean,
+    adjustComment?: string
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+
+    const nextStatus: RequestStatus = resubmit ? 'Solicitação enviada' : req.status;
+    const actionTitle = resubmit ? 'Solicitação Ajustada e Reenviada' : 'Solicitação Editada';
+    const comment =
+      adjustComment ||
+      (resubmit ? 'Solicitante realizou os ajustes solicitados pelo Coordenador.' : undefined);
+
+    const ok = await persistRequest(
+      withHistory(req, actionTitle, {
+        comment,
+        statusAfter: nextStatus,
+        patch: {
+          ...(data.destination !== undefined ? { destination: data.destination } : {}),
+          ...(data.startDate !== undefined ? { startDate: data.startDate } : {}),
+          ...(data.endDate !== undefined ? { endDate: data.endDate } : {}),
+          ...(data.project !== undefined ? { project: data.project } : {}),
+          ...(data.requestType !== undefined ? { requestType: data.requestType } : {}),
+          ...(data.pixKey !== undefined ? { pixKey: data.pixKey.trim() } : {}),
+          ...(data.purpose !== undefined ? { purpose: data.purpose } : {}),
+          ...(data.description !== undefined ? { description: data.description } : {}),
+          ...(data.activities !== undefined ? { activities: data.activities } : {}),
+          ...(data.amountRequested !== undefined ? { amountRequested: data.amountRequested } : {}),
+        },
+      })
+    );
+
+    if (ok && resubmit) {
+      addNotification(
+        'Solicitação Ajustada',
+        `A solicitação ${req.code} foi ajustada e reenviada por ${currentUser.name}.`,
+        { recipientRoles: ['admin', 'financeiro'] }
+      );
+    }
+    return ok;
+  };
+
+  const approveInternalAdvance = async (
+    id: string,
+    approvedAmount: number,
+    receipt?: { fileName: string; dataUrl?: string },
+    comment?: string
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+
+    const today = new Date().toISOString().substring(0, 10);
+    const amountNote = `Valor aprovado e adiantado: R$ ${approvedAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
+    const fullComment = [
+      amountNote,
+      comment,
+      receipt?.fileName ? `Comprovante de Adiantamento: ${receipt.fileName}` : '',
+    ]
+      .filter(Boolean)
+      .join(' — ');
+
+    const paymentData: PaymentData = {
+      amountPaid: approvedAmount,
+      date: today,
+      method: 'PIX',
+      transactionId: `ADV-INT-${Date.now().toString(36).toUpperCase()}`,
+      receiptUrl: receipt?.fileName,
+      receiptData: receipt?.dataUrl,
+    };
+
+    const ok = await persistRequest(
+      withHistory(req, 'Adiantamento Interno Aprovado e Pago', {
+        comment: fullComment,
+        statusAfter: 'Aguardando comprovante',
+        patch: {
+          amountRequested: approvedAmount,
+          advancePaidDate: today,
+          advanceReceiptUrl: receipt?.fileName,
+          advanceReceiptData: receipt?.dataUrl,
+          payment: paymentData,
+        },
+      })
+    );
+
+    if (ok) {
+      addNotification(
+        'Adiantamento Pago',
+        `Seu adiantamento ${req.code} de R$ ${approvedAmount.toFixed(2)} foi aprovado e o comprovante anexado.`,
+        { recipientUid: req.operatorId }
+      );
+    }
+    return ok;
+  };
+
+  const darBaixaAmeta = async (
+    id: string,
+    details: {
+      totalExpenses: number;
+      balanceType: 'saldo_a_devolver' | 'excedente' | 'zerado';
+      balanceAmount: number;
+      note?: string;
+      pixKey?: string;
+    }
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+
+    const today = new Date().toISOString().substring(0, 10);
+    let nextStatus: RequestStatus = 'Finalizado';
+    let historyTitle = 'Baixa no Adiantamento - Contas Zeradas e Finalizadas';
+
+    if (details.balanceType === 'excedente') {
+      nextStatus = 'Aguardando aprovação de reembolso';
+      historyTitle = `Baixa no Adiantamento - Reembolso Solicitado (R$ ${details.balanceAmount.toFixed(2)})`;
+    } else if (details.balanceType === 'saldo_a_devolver') {
+      nextStatus = 'Aguardando devolução de saldo';
+      historyTitle = `Baixa no Adiantamento - Saldo a Devolver (R$ ${details.balanceAmount.toFixed(2)})`;
+    }
+
+    const darBaixaObj = {
+      date: new Date().toISOString(),
+      authorName: currentUser.name,
+      totalExpenses: details.totalExpenses,
+      balanceType: details.balanceType,
+      balanceAmount: details.balanceAmount,
+      note: details.note,
+    };
+
+    const patch: Partial<AdvanceRequest> = {
+      darBaixaDetails: darBaixaObj,
+      accountability: {
+        expenses: req.accountability?.expenses || [],
+        totalExpenses: details.totalExpenses,
+        balanceType: details.balanceType,
+        balanceAmount: details.balanceAmount,
+        reimbursementStatus: details.balanceType === 'excedente' ? 'pendente' : undefined,
+      },
+    };
+
+    if (details.balanceType === 'excedente') {
+      patch.reimbursement = {
+        amount: details.balanceAmount,
+        pixKey: details.pixKey || req.pixKey,
+        date: today,
+        status: 'pendente',
+        note: details.note,
+      };
+    }
+
+    const ok = await persistRequest(
+      withHistory(req, historyTitle, {
+        comment:
+          details.note ||
+          `Total comprovado: R$ ${details.totalExpenses.toFixed(2)}. Balanço: ${details.balanceType.replace(/_/g, ' ')} R$ ${details.balanceAmount.toFixed(2)}.`,
+        statusAfter: nextStatus,
+        patch,
+      })
+    );
+
+    if (ok) {
+      addNotification(
+        'Baixa de Adiantamento',
+        `Vistoriador ${currentUser.name} deu baixa no adiantamento ${req.code}. ${details.balanceType === 'excedente' ? 'Reembolso pendente de análise.' : 'Processo encerrado.'}`,
+        { recipientRoles: ['admin', 'financeiro'] }
+      );
+    }
+    return ok;
+  };
+
+  const payReimbursement = async (
+    id: string,
+    paymentInfo: {
+      amount: number;
+      date: string;
+      method: 'PIX' | 'Transferência Bancária';
+      receiptUrl?: string;
+      receiptData?: string;
+      note?: string;
+    }
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+
+    const ok = await persistRequest(
+      withHistory(req, 'Reembolso Pago e Finalizado', {
+        comment: `Reembolso de R$ ${paymentInfo.amount.toFixed(2)} pago via ${paymentInfo.method}. ${paymentInfo.note || ''}`,
+        statusAfter: 'Finalizado',
+        patch: {
+          reimbursement: {
+            amount: paymentInfo.amount,
+            pixKey: req.reimbursement?.pixKey || req.pixKey,
+            date: req.reimbursement?.date || paymentInfo.date,
+            status: 'pago',
+            paidDate: paymentInfo.date,
+            paymentMethod: paymentInfo.method,
+            paymentReceiptUrl: paymentInfo.receiptUrl,
+            paymentReceiptData: paymentInfo.receiptData,
+            note: paymentInfo.note,
+          },
+          accountability: req.accountability
+            ? { ...req.accountability, reimbursementStatus: 'aprovado' }
+            : undefined,
+        },
+      })
+    );
+
+    if (ok) {
+      addNotification(
+        'Reembolso Pago',
+        `O reembolso de R$ ${paymentInfo.amount.toFixed(2)} da sua solicitação ${req.code} foi efetuado. Comprovante disponível.`,
+        { recipientUid: req.operatorId }
+      );
+    }
+    return ok;
   };
 
   const approveRequest = (id: string, comment?: string, approvedAmount?: number) => {
@@ -815,6 +1122,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
+  const setDiscount = async (
+    id: string,
+    opts: { data: string; observacao?: string }
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+    const discountObj = {
+      descontado: true,
+      data: opts.data,
+      porUid: currentUser.id,
+      porNome: currentUser.name,
+      observacao: opts.observacao,
+    };
+    const ok = await persistRequest(
+      withHistory(req, `Liquidado / Desconto Confirmado em ${opts.data}`, {
+        comment: opts.observacao,
+        patch: { discount: discountObj },
+      })
+    );
+    if (ok) {
+      addNotification(
+        'Adiantamento Liquidado',
+        `O adiantamento ${req.code} foi marcado como liquidado por ${currentUser.name}.`,
+        { recipientRoles: ['admin', 'financeiro'] as UserRole[] }
+      );
+      if (req.operatorId) {
+        addNotification(
+          'Adiantamento Liquidado',
+          `Sua solicitação ${req.code} foi liquidada.`,
+          { recipientUid: req.operatorId }
+        );
+      }
+    }
+    return ok;
+  };
+
+  const undoDiscount = async (id: string): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req || !req.discount) return false;
+    const ok = await persistRequest(
+      withHistory(req, 'Liquidação / Desconto Desfeito', {
+        comment: `Desfeito por ${currentUser.name}`,
+        patch: { discount: undefined },
+      })
+    );
+    if (ok) {
+      addNotification(
+        'Liquidação Desfeita',
+        `A marcação de liquidado do adiantamento ${req.code} foi desfeita por ${currentUser.name}.`,
+        { recipientRoles: ['admin', 'financeiro'] as UserRole[] }
+      );
+      if (req.operatorId) {
+        addNotification(
+          'Liquidação Desfeita',
+          `A liquidação da solicitação ${req.code} foi desfeita.`,
+          { recipientUid: req.operatorId }
+        );
+      }
+    }
+    return ok;
+  };
+
   const reviewAccountabilityExpense = (
     requestId: string,
     expenseId: string,
@@ -1001,7 +1372,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let emailError: string | undefined;
     if (sendPasswordEmail) {
       try {
-        await sendPasswordResetEmail(auth, cleanEmail);
+        const actionCodeSettings = {
+          url: window.location.origin + '/?mode=login',
+          handleCodeInApp: true,
+        };
+        await sendPasswordResetEmail(auth, cleanEmail, actionCodeSettings);
         emailSent = true;
       } catch (err) {
         emailError = friendlyAuthError(err);
@@ -1447,7 +1822,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         sendPasswordReset,
         activeRole,
         createRequest,
+        updateRequest,
         approveRequest,
+        approveInternalAdvance,
+        darBaixaAmeta,
+        payReimbursement,
         rejectRequest,
         returnRequestForAdjustment,
         authorizeInvoice,
@@ -1461,6 +1840,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         approveReimbursement,
         finalizeAccountability,
         finalizeActivity,
+        setDiscount,
+        undoDiscount,
         addUser,
         updateUser,
         toggleUserStatus,
