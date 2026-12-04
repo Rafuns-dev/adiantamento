@@ -260,6 +260,18 @@ export interface AdvanceRequest {
     arquivoNome?: string;
     arquivoData?: string;
   }>;
+  reversedPayments?: Array<
+    PaymentData & {
+      reversedAt: string;
+      reversedBy: string;
+      reason: string;
+    }
+  >;
+  activityFinalizedByCollaborator?: {
+    date: string;
+    authorId: string;
+    authorName: string;
+  };
   history: AuditLogEntry[];
 }
 

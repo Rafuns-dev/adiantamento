@@ -53,11 +53,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const role = currentUser.role;
   const roleMeta = ROLE_META[role];
 
-  const notasAguardandoComp = notasEquipe.filter((n) => n.status === 'Aguardando comprovante').length;
   const ametaAguardandoComp = requests.filter(
     (r) =>
       r.requesterRole === 'vistoria_ameta' &&
-      r.status === 'Aguardando comprovante'
+      r.requestType !== 'reembolso' &&
+      Boolean(r.payment) &&
+      (r.status === 'Pago' || r.status === 'Aguardando comprovante')
+  ).length;
+  const myAmetaAguardandoComp = requests.filter(
+    (r) =>
+      r.requesterRole === 'vistoria_ameta' &&
+      r.requestType !== 'reembolso' &&
+      r.operatorId === currentUser.id &&
+      Boolean(r.payment) &&
+      (r.status === 'Pago' || r.status === 'Aguardando comprovante')
   ).length;
 
   // Equipe de Vistoria – Notas (isolada)
@@ -101,7 +110,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'ameta-comprovantes',
       label: 'Comprovantes',
       icon: <Camera className="w-5 h-5" />,
-      badge: notasAguardandoComp,
+      badge: myAmetaAguardandoComp,
       accentActive: 'bg-teal-600 text-white shadow-lg shadow-teal-950/40',
     },
     {

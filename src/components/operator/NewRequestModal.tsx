@@ -26,7 +26,7 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
   editingRequest,
   onCloseEdit,
 }) => {
-  const { createRequest, updateRequest, currentUser } = useApp();
+  const { createRequest, updateRequest, currentUser, syncError } = useApp();
 
   const isEditing = Boolean(editingRequest);
   const isVistoriadorAmeta = currentUser?.role === 'vistoria_ameta';
@@ -51,6 +51,7 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
   const [description, setDescription] = useState(editingRequest?.description || '');
   const [adjustNote, setAdjustNote] = useState('');
   const [formError, setFormError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
   const [successMessage, setSuccessMessage] = useState(false);
 
@@ -107,10 +108,13 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
   };
 
   const confirmAndSend = async () => {
+    if (submitting) return;
     const parsedAmount = parseFloat(amountInput) || 0;
+    setFormError('');
+    setSubmitting(true);
 
     if (isEditing && editingRequest) {
-      await updateRequest(
+      const ok = await updateRequest(
         editingRequest.id,
         {
           requestType,
@@ -127,6 +131,14 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
         true, // resubmit: sets status back to 'Solicitação enviada'
         'Ajustes solicitados pelo Coordenador foram realizados e solicitação reenviada.'
       );
+      setSubmitting(false);
+      if (!ok) {
+        setShowConfirmModal(false);
+        setFormError(
+          syncError || 'Não foi possível salvar os ajustes no banco de dados. Tente novamente.'
+        );
+        return;
+      }
       setShowConfirmModal(false);
       setSuccessMessage(true);
       setTimeout(() => {
@@ -136,7 +148,7 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
       return;
     }
 
-    createRequest({
+    const ok = await createRequest({
       project: !isVistoriadorAmeta && project ? project : undefined,
       requestType,
       pixKey: pixKey.trim() || undefined,
@@ -148,6 +160,16 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
       activities: activities.trim() || undefined,
       amountRequested: parsedAmount,
     });
+    setSubmitting(false);
+
+    if (!ok) {
+      setShowConfirmModal(false);
+      setFormError(
+        syncError || 'Não foi possível enviar a solicitação ao banco de dados. Tente novamente.'
+      );
+      return;
+    }
+
     setShowConfirmModal(false);
     setSuccessMessage(true);
     setTimeout(() => {
@@ -584,16 +606,24 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
 
             <div className="flex items-center justify-end gap-3">
               <button
+                type="button"
+                disabled={submitting}
                 onClick={() => setShowConfirmModal(false)}
-                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold disabled:opacity-50"
               >
                 Revisar / Voltar
               </button>
               <button
+                type="button"
+                disabled={submitting}
                 onClick={confirmAndSend}
-                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-md"
+                className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-md disabled:opacity-50"
               >
-                {isEditing ? 'Confirmar Ajustes e Reenviar' : 'Confirmar e Enviar'}
+                {submitting
+                  ? 'Enviando...'
+                  : isEditing
+                  ? 'Confirmar Ajustes e Reenviar'
+                  : 'Confirmar e Enviar'}
               </button>
             </div>
           </div>

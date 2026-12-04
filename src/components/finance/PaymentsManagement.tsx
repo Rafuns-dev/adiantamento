@@ -22,8 +22,9 @@ import {
   Clock,
   Building2,
   UserCheck,
+  AlertCircle,
 } from 'lucide-react';
-import { AdvanceRequest, PaymentData } from '../../types';
+import { AdvanceRequest } from '../../types';
 import { prepareUploadFile } from '../../utils/fileHelpers';
 
 type PaymentTab =
@@ -35,7 +36,7 @@ type PaymentTab =
   | 'pagos';
 
 export const PaymentsManagement: React.FC = () => {
-  const { requests, registerPayment, payReimbursement, currentUser } = useApp();
+  const { requests, registerPayment, payReimbursement, syncError } = useApp();
 
   const [activeTab, setActiveTab] = useState<PaymentTab>('adiantamentos-externa');
 
@@ -48,7 +49,10 @@ export const PaymentsManagement: React.FC = () => {
   const [receiptUrl, setReceiptUrl] = useState('');
   const [receiptData, setReceiptData] = useState<string | undefined>(undefined);
   const [uploadingReceipt, setUploadingReceipt] = useState(false);
+  const [submittingPayment, setSubmittingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
   const [successMsg, setSuccessMsg] = useState(false);
+  const [copiedPixKey, setCopiedPixKey] = useState<string | null>(null);
 
   // Reembolso payment state
   const [activeReimbReq, setActiveReimbReq] = useState<AdvanceRequest | null>(null);
@@ -59,6 +63,8 @@ export const PaymentsManagement: React.FC = () => {
   const [reimbReceiptData, setReimbReceiptData] = useState<string | undefined>(undefined);
   const [reimbNote, setReimbNote] = useState('');
   const [uploadingReimbReceipt, setUploadingReimbReceipt] = useState(false);
+  const [submittingReimb, setSubmittingReimb] = useState(false);
+  const [reimbError, setReimbError] = useState('');
   const [successReimbMsg, setSuccessReimbMsg] = useState(false);
 
   // Modals
@@ -142,27 +148,65 @@ export const PaymentsManagement: React.FC = () => {
     return matchesSearch && matchesSelect;
   });
 
+  const handleCopyPix = (keyId: string, pixValue: string) => {
+    navigator.clipboard.writeText(pixValue);
+    setCopiedPixKey(keyId);
+    setTimeout(() => {
+      setCopiedPixKey((prev) => (prev === keyId ? null : prev));
+    }, 2000);
+  };
+
+  const validateReceiptFile = (file: File): string | null => {
+    const allowedTypes = ['application/pdf', 'image/jpeg', 'image/jpg', 'image/png'];
+    const lowerName = file.name.toLowerCase();
+    const hasAllowedExt =
+      lowerName.endsWith('.pdf') ||
+      lowerName.endsWith('.jpg') ||
+      lowerName.endsWith('.jpeg') ||
+      lowerName.endsWith('.png');
+    if (!allowedTypes.includes(file.type) && !hasAllowedExt) {
+      return 'Formato inválido. Anexe apenas PDF, JPG ou PNG.';
+    }
+    if (file.size > 10 * 1024 * 1024) {
+      return 'Arquivo muito grande. O limite máximo é 10 MB.';
+    }
+    return null;
+  };
+
   const handleOpenPayment = (req: AdvanceRequest) => {
     setActiveReq(req);
     const defaultAmount =
       req.amountRequested > 0 ? req.amountRequested : req.invoice?.amount || 0;
     setAmountPaid(defaultAmount > 0 ? String(defaultAmount) : '');
+    setDate(new Date().toISOString().substring(0, 10));
     setMethod(req.invoice?.paymentPreference === 'Depósito' ? 'Transferência Bancária' : 'PIX');
     setTransactionId('PIX' + Math.floor(Math.random() * 1000000000));
     setReceiptUrl('');
     setReceiptData(undefined);
+    setPaymentError('');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setPaymentError('');
+    const validationErr = validateReceiptFile(file);
+    if (validationErr) {
+      setPaymentError(validationErr);
+      setReceiptUrl('');
+      setReceiptData(undefined);
+      e.target.value = '';
+      return;
+    }
     setUploadingReceipt(true);
     try {
       const prepared = await prepareUploadFile(file, 1280, 0.75);
       setReceiptUrl(prepared.file.name || file.name);
       setReceiptData(prepared.dataUrl);
     } catch {
-      alert('Erro ao carregar o arquivo. Tente outro formato.');
+      setPaymentError('Erro ao carregar o arquivo. Tente outro comprovante (PDF, JPG ou PNG).');
+      setReceiptUrl('');
+      setReceiptData(undefined);
     } finally {
       setUploadingReceipt(false);
     }
@@ -170,25 +214,43 @@ export const PaymentsManagement: React.FC = () => {
 
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeReq) return;
-    if (!receiptUrl && !receiptData) {
-      alert('É OBRIGATÓRIO anexar o comprovante de pagamento bancário para o colaborador visualizar.');
+    if (!activeReq || submittingPayment) return;
+    setPaymentError('');
+
+    const parsedAmount = parseFloat(amountPaid);
+    if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+      setPaymentError('Informe um valor pago válido maior que zero.');
       return;
     }
+    if (!receiptUrl || !receiptData) {
+      setPaymentError(
+        'É obrigatório anexar o comprovante de pagamento (PDF, JPG ou PNG, até 10 MB) para registrar o pagamento.'
+      );
+      return;
+    }
+
+    setSubmittingPayment(true);
     const ok = await registerPayment(activeReq.id, {
-      amountPaid: parseFloat(amountPaid),
+      amountPaid: parsedAmount,
       date,
       method,
-      transactionId,
+      transactionId: transactionId.trim(),
       receiptUrl,
       receiptData,
     });
-    if (!ok) return;
+    setSubmittingPayment(false);
+
+    if (!ok) {
+      setPaymentError(
+        syncError || 'Não foi possível salvar o pagamento no banco de dados. Verifique o arquivo ou a conexão e tente novamente.'
+      );
+      return;
+    }
     setSuccessMsg(true);
     setActiveReq(null);
     setTimeout(() => {
       setSuccessMsg(false);
-    }, 2500);
+    }, 3000);
   };
 
   const handleOpenReimbursement = (req: AdvanceRequest) => {
@@ -200,18 +262,30 @@ export const PaymentsManagement: React.FC = () => {
     setReimbReceiptUrl('');
     setReimbReceiptData(undefined);
     setReimbNote('');
+    setReimbError('');
   };
 
   const handleReimbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setReimbError('');
+    const validationErr = validateReceiptFile(file);
+    if (validationErr) {
+      setReimbError(validationErr);
+      setReimbReceiptUrl('');
+      setReimbReceiptData(undefined);
+      e.target.value = '';
+      return;
+    }
     setUploadingReimbReceipt(true);
     try {
       const prepared = await prepareUploadFile(file, 1280, 0.75);
       setReimbReceiptUrl(prepared.file.name || file.name);
       setReimbReceiptData(prepared.dataUrl);
     } catch {
-      alert('Erro ao carregar o comprovante do reembolso.');
+      setReimbError('Erro ao carregar o comprovante do reembolso.');
+      setReimbReceiptUrl('');
+      setReimbReceiptData(undefined);
     } finally {
       setUploadingReimbReceipt(false);
     }
@@ -219,16 +293,20 @@ export const PaymentsManagement: React.FC = () => {
 
   const handleReimbursementSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeReimbReq) return;
+    if (!activeReimbReq || submittingReimb) return;
+    setReimbError('');
+
     const parsedAmount = parseFloat(reimbAmount);
     if (!parsedAmount || parsedAmount <= 0) {
-      alert('Informe o valor do reembolso.');
+      setReimbError('Informe o valor do reembolso.');
       return;
     }
-    if (!reimbReceiptUrl && !reimbReceiptData) {
-      alert('É OBRIGATÓRIO anexar o comprovante de pagamento bancário do reembolso.');
+    if (!reimbReceiptUrl || !reimbReceiptData) {
+      setReimbError('É obrigatório anexar o comprovante de pagamento bancário do reembolso.');
       return;
     }
+
+    setSubmittingReimb(true);
     const ok = await payReimbursement(activeReimbReq.id, {
       amount: parsedAmount,
       date: reimbDate,
@@ -237,12 +315,19 @@ export const PaymentsManagement: React.FC = () => {
       receiptData: reimbReceiptData,
       note: reimbNote,
     });
-    if (!ok) return;
+    setSubmittingReimb(false);
+
+    if (!ok) {
+      setReimbError(
+        syncError || 'Não foi possível salvar a quitação do reembolso. Tente novamente.'
+      );
+      return;
+    }
     setSuccessReimbMsg(true);
     setActiveReimbReq(null);
     setTimeout(() => {
       setSuccessReimbMsg(false);
-    }, 2500);
+    }, 3000);
   };
 
   return (
@@ -534,13 +619,10 @@ export const PaymentsManagement: React.FC = () => {
                               {pix !== 'Não informada' && (
                                 <button
                                   type="button"
-                                  onClick={() => {
-                                    navigator.clipboard.writeText(pix);
-                                    alert('Chave PIX copiada!');
-                                  }}
+                                  onClick={() => handleCopyPix(`card-${req.id}`, pix)}
                                   className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-bold"
                                 >
-                                  Copiar
+                                  {copiedPixKey === `card-${req.id}` ? 'Copiado!' : 'Copiar'}
                                 </button>
                               )}
                             </div>
@@ -577,7 +659,7 @@ export const PaymentsManagement: React.FC = () => {
                       onClick={() => handleOpenPayment(req)}
                       className="w-full py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-colors"
                     >
-                      <DollarSign className="w-4 h-4" /> Registrar Pagamento com Comprovante
+                      <DollarSign className="w-4 h-4" /> Registrar pagamento
                     </button>
 
                     <div className="flex items-center gap-2">
@@ -650,13 +732,10 @@ export const PaymentsManagement: React.FC = () => {
                           {pix !== 'Não informada' && (
                             <button
                               type="button"
-                              onClick={() => {
-                                navigator.clipboard.writeText(pix);
-                                alert('Chave PIX copiada!');
-                              }}
+                              onClick={() => handleCopyPix(`reimb-${req.id}`, pix)}
                               className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-bold"
                             >
-                              Copiar
+                              {copiedPixKey === `reimb-${req.id}` ? 'Copiado!' : 'Copiar'}
                             </button>
                           )}
                         </div>
@@ -787,9 +866,12 @@ export const PaymentsManagement: React.FC = () => {
                           </td>
                           <td className="py-4 px-6 text-slate-700 font-medium">
                             <span>{req.destination}</span>
-                            <span className="block text-[10px] font-bold text-teal-700">
-                              {req.requestType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}
-                            </span>
+                            <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                              <span className="text-[10px] font-bold text-teal-700">
+                                {req.requestType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}
+                              </span>
+                              <StatusBadge status={req.status} />
+                            </div>
                           </td>
                           <td className="py-4 px-6">
                             <span className="font-black text-teal-700 text-sm">
@@ -888,14 +970,18 @@ export const PaymentsManagement: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(activeReq.pixKey!);
-                    alert('Chave PIX copiada!');
-                  }}
+                  onClick={() => handleCopyPix('modal-pay', activeReq.pixKey!)}
                   className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold"
                 >
-                  Copiar PIX
+                  {copiedPixKey === 'modal-pay' ? 'Copiado!' : 'Copiar PIX'}
                 </button>
+              </div>
+            )}
+
+            {paymentError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{paymentError}</span>
               </div>
             )}
 
@@ -960,18 +1046,22 @@ export const PaymentsManagement: React.FC = () => {
               {/* Anexo Obrigatório do Comprovante de Pagamento */}
               <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2">
                 <label className="block font-bold uppercase tracking-wider text-amber-950 text-[11px]">
-                  Comprovante de Pagamento (OBRIGATÓRIO) <span className="text-red-500">*</span>
+                  Anexar Comprovante do Pagamento (OBRIGATÓRIO) <span className="text-red-500">*</span>
                 </label>
                 <p className="text-[11px] text-amber-800">
-                  O colaborador precisa visualizar e baixar este comprovante em seu painel.
+                  Aceita PDF, JPG ou PNG (até 10 MB). O colaborador verá este comprovante em Minhas Solicitações.
                 </p>
                 <input
                   type="file"
-                  required={!receiptUrl}
-                  accept="image/*,application/pdf"
+                  accept=".pdf,image/jpeg,image/png,application/pdf"
                   onChange={handleFileChange}
                   className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:bg-teal-600 file:text-white file:font-semibold"
                 />
+                {uploadingReceipt && (
+                  <span className="text-teal-700 font-semibold block text-[11px]">
+                    Processando arquivo...
+                  </span>
+                )}
                 {receiptUrl && (
                   <span className="text-emerald-700 font-semibold block text-[11px]">
                     Arquivo anexado: {receiptUrl}
@@ -982,18 +1072,19 @@ export const PaymentsManagement: React.FC = () => {
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={submittingPayment}
                   onClick={() => setActiveReq(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  disabled={uploadingReceipt}
-                  className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold shadow-md flex items-center gap-1.5"
+                  disabled={uploadingReceipt || submittingPayment}
+                  className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold shadow-md flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirmar Pagamento</span>
+                  <span>{submittingPayment ? 'Salvando...' : 'Confirmar Pagamento'}</span>
                 </button>
               </div>
             </form>
@@ -1033,16 +1124,23 @@ export const PaymentsManagement: React.FC = () => {
                 </div>
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(
+                  onClick={() =>
+                    handleCopyPix(
+                      'modal-reimb',
                       activeReimbReq.reimbursement?.pixKey || activeReimbReq.pixKey || ''
-                    );
-                    alert('Chave PIX copiada!');
-                  }}
+                    )
+                  }
                   className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold"
                 >
-                  Copiar PIX
+                  {copiedPixKey === 'modal-reimb' ? 'Copiado!' : 'Copiar PIX'}
                 </button>
+              </div>
+            )}
+
+            {reimbError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{reimbError}</span>
               </div>
             )}
 
@@ -1097,8 +1195,7 @@ export const PaymentsManagement: React.FC = () => {
                 </label>
                 <input
                   type="file"
-                  required={!reimbReceiptUrl}
-                  accept="image/*,application/pdf"
+                  accept=".pdf,image/jpeg,image/png,application/pdf"
                   onChange={handleReimbFileChange}
                   className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:bg-purple-600 file:text-white file:font-semibold"
                 />
@@ -1125,18 +1222,19 @@ export const PaymentsManagement: React.FC = () => {
               <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
+                  disabled={submittingReimb}
                   onClick={() => setActiveReimbReq(null)}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  disabled={uploadingReimbReceipt}
-                  className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold shadow-md flex items-center gap-1.5"
+                  disabled={uploadingReimbReceipt || submittingReimb}
+                  className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold shadow-md flex items-center gap-1.5 disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirmar Quitação do Reembolso</span>
+                  <span>{submittingReimb ? 'Salvando...' : 'Confirmar Quitação do Reembolso'}</span>
                 </button>
               </div>
             </form>

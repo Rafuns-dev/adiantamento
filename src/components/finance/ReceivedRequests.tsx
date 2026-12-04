@@ -3,7 +3,6 @@ import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
-import { prepareUploadFile } from '../../utils/fileHelpers';
 import {
   FileText,
   CheckCircle2,
@@ -17,11 +16,11 @@ import {
   X,
   Search,
   Camera,
-  Upload,
   DollarSign,
   KeyRound,
   Receipt,
   RotateCcw,
+  AlertCircle,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 
@@ -44,10 +43,10 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     requests,
     comprovantes,
     approveRequest,
-    approveInternalAdvance,
     rejectRequest,
     returnRequestForAdjustment,
     authorizeInvoice,
+    syncError,
   } = useApp();
 
   const isAuthNfTab = currentTab === 'fin-auth-nf';
@@ -58,9 +57,9 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
   const [modalAction, setModalAction] = useState<'approve' | 'reject' | 'return' | 'authorize' | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [approvedAmountInput, setApprovedAmountInput] = useState('');
-  const [advanceReceiptUrl, setAdvanceReceiptUrl] = useState('');
-  const [advanceReceiptData, setAdvanceReceiptData] = useState<string | undefined>(undefined);
-  const [readingReceipt, setReadingReceipt] = useState(false);
+  const [modalError, setModalError] = useState('');
+  const [submittingAction, setSubmittingAction] = useState(false);
+  const [copiedPix, setCopiedPix] = useState(false);
   const [nameFilter, setNameFilter] = useState('');
   const [selectedName, setSelectedName] = useState('todos');
   const [statusFilter, setStatusFilter] = useState('todos');
@@ -94,57 +93,77 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     setModalAction(action);
     setCommentInput('');
     setApprovedAmountInput(req.amountRequested > 0 ? String(req.amountRequested) : '');
-    setAdvanceReceiptUrl('');
-    setAdvanceReceiptData(undefined);
+    setModalError('');
   };
 
-  const handleActionSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!activeModalReq || !modalAction) return;
-
-    if (modalAction === 'approve') {
-      const parsedAmount = approvedAmountInput ? parseFloat(approvedAmountInput) : undefined;
-      if (activeModalReq.amountRequested <= 0 && (!parsedAmount || parsedAmount <= 0)) {
-        alert('Informe o valor definido pelo Coordenador para esta solicitação.');
-        return;
-      }
-      if (activeModalReq.requesterRole === 'vistoria_ameta') {
-        const finalAmount = parsedAmount && parsedAmount > 0 ? parsedAmount : activeModalReq.amountRequested;
-        if (!finalAmount || finalAmount <= 0) {
-          alert('Informe o valor do adiantamento.');
-          return;
-        }
-        approveInternalAdvance(
-          activeModalReq.id,
-          finalAmount,
-          advanceReceiptUrl ? { fileName: advanceReceiptUrl, dataUrl: advanceReceiptData } : undefined,
-          commentInput
-        );
-      } else {
-        approveRequest(activeModalReq.id, commentInput, parsedAmount);
-      }
-    } else if (modalAction === 'reject') {
-      if (!commentInput) {
-        alert('Informe a justificativa da rejeição.');
-        return;
-      }
-      rejectRequest(activeModalReq.id, commentInput);
-    } else if (modalAction === 'return') {
-      if (!commentInput) {
-        alert('Informe o que precisa ser corrigido.');
-        return;
-      }
-      returnRequestForAdjustment(activeModalReq.id, commentInput);
-    } else if (modalAction === 'authorize') {
-      authorizeInvoice(activeModalReq.id, commentInput || 'Favor emitir NF conforme dados da solicitação.');
-    }
-
+  const closeActionModal = () => {
     setActiveModalReq(null);
     setModalAction(null);
     setCommentInput('');
     setApprovedAmountInput('');
-    setAdvanceReceiptUrl('');
-    setAdvanceReceiptData(undefined);
+    setModalError('');
+  };
+
+  const handleActionSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeModalReq || !modalAction || submittingAction) return;
+    setModalError('');
+
+    let ok = false;
+    if (modalAction === 'approve') {
+      const parsedAmount = approvedAmountInput ? parseFloat(approvedAmountInput) : undefined;
+      if (activeModalReq.requesterRole === 'vistoria_ameta') {
+        const finalAmount =
+          parsedAmount && parsedAmount > 0 ? parsedAmount : activeModalReq.amountRequested;
+        if (!finalAmount || Number.isNaN(finalAmount) || finalAmount <= 0) {
+          setModalError('Informe o valor definido pelo coordenador (maior que zero).');
+          return;
+        }
+        setSubmittingAction(true);
+        ok = await approveRequest(activeModalReq.id, commentInput, finalAmount);
+        setSubmittingAction(false);
+      } else {
+        if (activeModalReq.amountRequested <= 0 && (!parsedAmount || parsedAmount <= 0)) {
+          setModalError('Informe o valor definido pelo Coordenador para esta solicitação.');
+          return;
+        }
+        setSubmittingAction(true);
+        ok = await approveRequest(activeModalReq.id, commentInput, parsedAmount);
+        setSubmittingAction(false);
+      }
+    } else if (modalAction === 'reject') {
+      if (!commentInput.trim()) {
+        setModalError('Informe a justificativa da rejeição.');
+        return;
+      }
+      setSubmittingAction(true);
+      ok = await rejectRequest(activeModalReq.id, commentInput.trim());
+      setSubmittingAction(false);
+    } else if (modalAction === 'return') {
+      if (!commentInput.trim()) {
+        setModalError('Informe o que precisa ser corrigido.');
+        return;
+      }
+      setSubmittingAction(true);
+      ok = await returnRequestForAdjustment(activeModalReq.id, commentInput.trim());
+      setSubmittingAction(false);
+    } else if (modalAction === 'authorize') {
+      setSubmittingAction(true);
+      ok = await authorizeInvoice(
+        activeModalReq.id,
+        commentInput.trim() || 'Favor emitir NF conforme dados da solicitação.'
+      );
+      setSubmittingAction(false);
+    }
+
+    if (!ok) {
+      setModalError(
+        syncError || 'Não foi possível salvar a ação no banco de dados. Tente novamente.'
+      );
+      return;
+    }
+
+    closeActionModal();
   };
 
   return (
@@ -320,9 +339,9 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                         )}
 
                         {req.requesterRole === 'vistoria_ameta' &&
-                          (req.status === 'Aguardando comprovante' ||
-                            req.status === 'Em análise financeira' ||
-                            req.status === 'Autorizado emitir Nota Fiscal' ||
+                          Boolean(req.payment) &&
+                          (req.status === 'Pago' ||
+                            req.status === 'Aguardando comprovante' ||
                             req.status === 'Finalizado') && (
                             <button
                               onClick={() => {
@@ -480,8 +499,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 </p>
               </div>
 
-              {/* Chave PIX do Solicitante */}
-              {detailReq.pixKey && (
+              {/* Chave PIX do Solicitante (Vistoriador AMETA exibe PIX apenas em Pagamentos - Etapa 3) */}
+              {detailReq.pixKey && detailReq.requesterRole !== 'vistoria_ameta' && (
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2.5">
                     <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
@@ -498,26 +517,27 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                     type="button"
                     onClick={() => {
                       navigator.clipboard.writeText(detailReq.pixKey || '');
-                      alert('Chave PIX copiada!');
+                      setCopiedPix(true);
+                      setTimeout(() => setCopiedPix(false), 2000);
                     }}
                     className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold shadow-xs"
                   >
-                    Copiar PIX
+                    {copiedPix ? 'Copiado!' : 'Copiar PIX'}
                   </button>
                 </div>
               )}
 
-              {/* Comprovante de Pagamento do Adiantamento (AMETA / Interno) */}
-              {detailReq.advanceReceiptUrl && (
+              {/* Comprovante de Pagamento do Adiantamento (apenas se efetivamente pago) */}
+              {Boolean(detailReq.payment) && (detailReq.payment?.receiptUrl || detailReq.advanceReceiptUrl) && (
                 <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5 flex items-center justify-between text-xs">
                   <div className="flex items-center gap-2.5">
                     <Receipt className="w-4 h-4 text-teal-600 shrink-0" />
                     <div>
                       <span className="font-bold text-teal-900 block text-[11px] uppercase tracking-wider">
-                        Comprovante do Adiantamento (AMETA)
+                        Comprovante de Pagamento do Adiantamento
                       </span>
                       <span className="text-teal-700 text-xs font-medium truncate block max-w-xs">
-                        {detailReq.advanceReceiptUrl}
+                        {detailReq.payment?.receiptUrl || detailReq.advanceReceiptUrl}
                       </span>
                     </div>
                   </div>
@@ -526,12 +546,12 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                     onClick={() => {
                       setViewingDoc({
                         title: `Comprovante de Adiantamento - ${detailReq.code}`,
-                        fileName: detailReq.advanceReceiptUrl || 'comprovante.pdf',
-                        fileData: detailReq.advanceReceiptData,
+                        fileName: detailReq.payment?.receiptUrl || detailReq.advanceReceiptUrl || 'comprovante.pdf',
+                        fileData: detailReq.payment?.receiptData || detailReq.advanceReceiptData,
                         details: [
                           { label: 'Solicitante', value: detailReq.operatorName },
-                          { label: 'Valor Adiantado', value: `R$ ${detailReq.amountRequested.toFixed(2)}` },
-                          { label: 'Data', value: detailReq.advancePaidDate || 'Não informada' },
+                          { label: 'Valor Adiantado', value: `R$ ${(detailReq.payment?.amountPaid || detailReq.amountRequested).toFixed(2)}` },
+                          { label: 'Data', value: detailReq.payment?.date || detailReq.advancePaidDate || 'Não informada' },
                         ],
                       });
                     }}
@@ -542,8 +562,12 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 </div>
               )}
 
-              {/* Cálculo Automático do Saldo para AMETA */}
-              {detailReq.requesterRole === 'vistoria_ameta' && (() => {
+              {/* Cálculo Automático do Saldo para AMETA (somente após pagamento registrado) */}
+              {detailReq.requesterRole === 'vistoria_ameta' &&
+                Boolean(detailReq.payment) &&
+                (detailReq.status === 'Pago' ||
+                  detailReq.status === 'Aguardando comprovante' ||
+                  detailReq.status === 'Finalizado') && (() => {
                 const reqComprovantes = comprovantes.filter(c => c.requestId === detailReq.id);
                 const totalComp = reqComprovantes.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
                 const diff = (detailReq.amountRequested || 0) - totalComp;
@@ -704,23 +728,27 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       {detailReq.requesterRole === 'vistoria_ameta'
-                        ? 'Aprovar (Direto para Comprovantes)'
+                        ? 'Aprovar (Sem NF)'
                         : 'Aprovar e Definir Valor'}
                     </button>
                   </>
                 )}
 
-                {detailReq.requesterRole === 'vistoria_ameta' && (
-                  <button
-                    onClick={() => {
-                      setDetailReq(null);
-                      if (setCurrentTab) setCurrentTab('ameta-comprovantes');
-                    }}
-                    className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-sm"
-                  >
-                    <Camera className="w-4 h-4" /> Conferir Comprovantes
-                  </button>
-                )}
+                {detailReq.requesterRole === 'vistoria_ameta' &&
+                  Boolean(detailReq.payment) &&
+                  (detailReq.status === 'Pago' ||
+                    detailReq.status === 'Aguardando comprovante' ||
+                    detailReq.status === 'Finalizado') && (
+                    <button
+                      onClick={() => {
+                        setDetailReq(null);
+                        if (setCurrentTab) setCurrentTab('ameta-comprovantes');
+                      }}
+                      className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Camera className="w-4 h-4" /> Conferir Comprovantes
+                    </button>
+                  )}
 
                 {detailReq.status === 'Em análise financeira' &&
                   !detailReq.invoiceAuthorized &&
@@ -762,11 +790,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 </p>
               </div>
               <button
-                onClick={() => {
-                  setActiveModalReq(null);
-                  setModalAction(null);
-                  setApprovedAmountInput('');
-                }}
+                onClick={closeActionModal}
                 className="text-slate-400 hover:text-slate-600"
               >
                 ✕
@@ -780,142 +804,84 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                   Perfil Vistoriador AMETA — Sem Nota Fiscal
                 </span>
                 <p className="text-teal-900">
-                  Esta solicitação não exige emissão de NF. Ao aprovar, o status vai diretamente para <strong>Aguardando comprovante</strong> para conferência na aba de Comprovantes.
+                  Ao aprovar, a solicitação segue para Pagamentos para o financeiro pagar e anexar o comprovante.
                 </p>
               </div>
             )}
 
-            {/* Read-only Acionamentos & Details visible while calculating/approving */}
-            <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 text-xs space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-amber-900 font-bold uppercase tracking-wider">
-                <span>
-                  Acionamentos Solicitados
-                  {activeModalReq.project ? ` • Projeto ${activeModalReq.project}` : ''}
-                </span>
-                <span>
-                  {new Date(activeModalReq.startDate).toLocaleDateString('pt-BR')} a{' '}
-                  {new Date(activeModalReq.endDate).toLocaleDateString('pt-BR')}
-                </span>
-              </div>
-              <p className="text-slate-900 font-semibold whitespace-pre-line">{activeModalReq.purpose}</p>
-              {activeModalReq.description && (
-                <p className="text-slate-700 pt-1.5 border-t border-amber-200/70 whitespace-pre-line">
-                  <strong className="font-semibold">Obs.:</strong> {activeModalReq.description}
-                </p>
-              )}
-            </div>
+            {/* Read-only Acionamentos & Details (omitido no modal enxuto de aprovação AMETA) */}
+            {!(activeModalReq.requesterRole === 'vistoria_ameta' && modalAction === 'approve') && (
+              <>
+                <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 text-xs space-y-2">
+                  <div className="flex items-center justify-between text-[11px] text-amber-900 font-bold uppercase tracking-wider">
+                    <span>
+                      Acionamentos Solicitados
+                      {activeModalReq.project ? ` • Projeto ${activeModalReq.project}` : ''}
+                    </span>
+                    <span>
+                      {new Date(activeModalReq.startDate).toLocaleDateString('pt-BR')} a{' '}
+                      {new Date(activeModalReq.endDate).toLocaleDateString('pt-BR')}
+                    </span>
+                  </div>
+                  <p className="text-slate-900 font-semibold whitespace-pre-line">{activeModalReq.purpose}</p>
+                  {activeModalReq.description && (
+                    <p className="text-slate-700 pt-1.5 border-t border-amber-200/70 whitespace-pre-line">
+                      <strong className="font-semibold">Obs.:</strong> {activeModalReq.description}
+                    </p>
+                  )}
+                </div>
 
-            {activeModalReq.activities && (
-              <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5 text-xs space-y-1">
-                <span className="font-bold text-teal-900 uppercase tracking-wider block">
-                  Atividades Informadas (Justificativa)
-                </span>
-                <p className="text-slate-800 whitespace-pre-line">{activeModalReq.activities}</p>
+                {activeModalReq.activities && (
+                  <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5 text-xs space-y-1">
+                    <span className="font-bold text-teal-900 uppercase tracking-wider block">
+                      Atividades Informadas (Justificativa)
+                    </span>
+                    <p className="text-slate-800 whitespace-pre-line">{activeModalReq.activities}</p>
+                  </div>
+                )}
+              </>
+            )}
+
+            {modalError && (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{modalError}</span>
               </div>
             )}
 
             <form onSubmit={handleActionSubmit} className="space-y-4 text-xs">
               {modalAction === 'approve' && (
-                <>
-                  <div>
-                    <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                      Valor Definido pelo Coordenador (R$){' '}
-                      {activeModalReq.amountRequested <= 0 && <span className="text-red-500">*</span>}
-                    </label>
-                    <input
-                      type="number"
-                      step="0.01"
-                      min="0.01"
-                      required={activeModalReq.amountRequested <= 0}
-                      placeholder="Ex: 1500.00"
-                      value={approvedAmountInput}
-                      onChange={e => setApprovedAmountInput(e.target.value)}
-                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
-                    />
-                  </div>
-
-                  {/* PIX Key display for AMETA surveyor */}
-                  {activeModalReq.requesterRole === 'vistoria_ameta' && activeModalReq.pixKey && (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between text-xs">
-                      <div className="flex items-center gap-2">
-                        <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
-                        <div>
-                          <span className="font-bold text-emerald-900 block text-[11px] uppercase tracking-wider">
-                            Chave PIX do Vistoriador
-                          </span>
-                          <span className="font-mono text-emerald-800 font-bold select-all text-xs">
-                            {activeModalReq.pixKey}
-                          </span>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          navigator.clipboard.writeText(activeModalReq.pixKey || '');
-                          alert('Chave PIX copiada para a área de transferência!');
-                        }}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold shadow-xs"
-                      >
-                        Copiar PIX
-                      </button>
-                    </div>
-                  )}
-
-                  {/* Advance Voucher Upload for AMETA surveyor */}
-                  {activeModalReq.requesterRole === 'vistoria_ameta' && (
-                    <div className="space-y-1.5">
-                      <label className="block font-bold uppercase tracking-wider text-slate-700 text-[11px] flex items-center justify-between">
-                        <span>Anexar Comprovante do Adiantamento (PIX / Transferência)</span>
-                        {readingReceipt && <span className="text-teal-600 font-semibold lowercase">processando...</span>}
-                      </label>
-                      <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-teal-300 rounded-xl hover:border-teal-500 cursor-pointer bg-teal-50/50 transition-colors">
-                        <Upload className="w-4 h-4 text-teal-600" />
-                        <span className="text-xs text-slate-700 truncate font-semibold">
-                          {advanceReceiptUrl || 'Clique para anexar comprovante pago (PDF ou Imagem)'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*,application/pdf"
-                          className="hidden"
-                          onChange={async (e) => {
-                            const file = e.target.files?.[0];
-                            if (!file) return;
-                            setReadingReceipt(true);
-                            try {
-                              const prep = await prepareUploadFile(file);
-                              setAdvanceReceiptUrl(prep.file.name || file.name);
-                              setAdvanceReceiptData(prep.dataUrl);
-                            } catch (err: any) {
-                              alert(err.message || 'Erro ao carregar arquivo');
-                            } finally {
-                              setReadingReceipt(false);
-                            }
-                          }}
-                        />
-                      </label>
-                      {advanceReceiptUrl && (
-                        <div className="flex items-center justify-between text-[11px] text-teal-800 bg-teal-100/60 px-2.5 py-1.5 rounded-lg border border-teal-200">
-                          <span className="truncate">Anexo: <strong>{advanceReceiptUrl}</strong></span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAdvanceReceiptUrl('');
-                              setAdvanceReceiptData(undefined);
-                            }}
-                            className="text-red-600 hover:text-red-800 font-bold ml-2 shrink-0"
-                          >
-                            Remover
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </>
+                <div>
+                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                    Valor Definido pelo Coordenador (R$){' '}
+                    {(activeModalReq.amountRequested <= 0 ||
+                      activeModalReq.requesterRole === 'vistoria_ameta') && (
+                      <span className="text-red-500">*</span>
+                    )}
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    required={
+                      activeModalReq.amountRequested <= 0 ||
+                      activeModalReq.requesterRole === 'vistoria_ameta'
+                    }
+                    placeholder="Ex: 1500.00"
+                    value={approvedAmountInput}
+                    onChange={e => setApprovedAmountInput(e.target.value)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  />
+                </div>
               )}
 
               <div>
                 <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  {modalAction === 'authorize' ? 'Orientações para o Operador sobre a NF' : 'Justificativa / Comentários'}
+                  {modalAction === 'authorize'
+                    ? 'Orientações para o Operador sobre a NF'
+                    : modalAction === 'approve'
+                    ? 'Justificativa / Comentários (opcional)'
+                    : 'Justificativa / Comentários'}
                   {modalAction !== 'authorize' && modalAction !== 'approve' && <span className="text-red-500">*</span>}
                 </label>
                 <textarea
@@ -926,7 +892,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       ? 'Ex: Emitir NF de serviços de vistoria com retenções legais.'
                       : modalAction === 'return'
                       ? 'Informe o que precisa ser corrigido...'
-                      : 'Justificativa...'
+                      : 'Justificativa ou comentários...'
                   }
                   value={commentInput}
                   onChange={e => setCommentInput(e.target.value)}
@@ -937,24 +903,20 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
               <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
                 <button
                   type="button"
-                  onClick={() => {
-                    setActiveModalReq(null);
-                    setModalAction(null);
-                    setApprovedAmountInput('');
-                    setAdvanceReceiptUrl('');
-                    setAdvanceReceiptData(undefined);
-                  }}
-                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+                  disabled={submittingAction}
+                  onClick={closeActionModal}
+                  className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold disabled:opacity-50"
                 >
                   Cancelar
                 </button>
                 <button
                   type="submit"
-                  className={`px-5 py-2 rounded-xl text-white font-bold shadow-md ${
+                  disabled={submittingAction}
+                  className={`px-5 py-2 rounded-xl text-white font-bold shadow-md disabled:opacity-50 ${
                     modalAction === 'reject' ? 'bg-red-600 hover:bg-red-500' : modalAction === 'return' ? 'bg-amber-600 hover:bg-amber-500' : 'bg-teal-600 hover:bg-teal-500'
                   }`}
                 >
-                  Confirmar Ação
+                  {submittingAction ? 'Salvando...' : 'Confirmar Ação'}
                 </button>
               </div>
             </form>

@@ -86,7 +86,7 @@ interface AppContextType {
     description: string;
     activities?: string;
     amountRequested?: number;
-  }) => void;
+  }) => Promise<boolean>;
   updateRequest: (
     id: string,
     data: Partial<
@@ -107,13 +107,7 @@ interface AppContextType {
     resubmit?: boolean,
     adjustComment?: string
   ) => Promise<boolean>;
-  approveRequest: (id: string, comment?: string, approvedAmount?: number) => void;
-  approveInternalAdvance: (
-    id: string,
-    approvedAmount: number,
-    receipt?: { fileName: string; dataUrl?: string },
-    comment?: string
-  ) => Promise<boolean>;
+  approveRequest: (id: string, comment?: string, approvedAmount?: number) => Promise<boolean>;
   darBaixaAmeta: (
     id: string,
     details: {
@@ -135,11 +129,11 @@ interface AppContextType {
       note?: string;
     }
   ) => Promise<boolean>;
-  rejectRequest: (id: string, reason: string) => void;
-  returnRequestForAdjustment: (id: string, reason: string) => void;
-  authorizeInvoice: (id: string, observation: string) => void;
+  rejectRequest: (id: string, reason: string) => Promise<boolean>;
+  returnRequestForAdjustment: (id: string, reason: string) => Promise<boolean>;
+  authorizeInvoice: (id: string, observation: string) => Promise<boolean>;
   submitInvoice: (id: string, invoice: Omit<InvoiceData, 'status'>) => Promise<boolean>;
-  reviewInvoice: (id: string, approved: boolean, comment?: string) => void;
+  reviewInvoice: (id: string, approved: boolean, comment?: string) => Promise<boolean>;
   registerPayment: (id: string, payment: PaymentData) => Promise<boolean>;
   submitAccountability: (id: string, expenses: ExpenseItem[]) => Promise<boolean>;
   reviewAccountabilityExpense: (
@@ -152,7 +146,7 @@ interface AppContextType {
   registerRefund: (id: string, refund: RefundData) => void;
   approveReimbursement: (id: string) => void;
   finalizeAccountability: (id: string) => void;
-  finalizeActivity: (requestId: string) => void;
+  finalizeActivity: (requestId: string) => Promise<boolean>;
   setDiscount: (id: string, opts: { data: string; observacao?: string }) => Promise<boolean>;
   undoDiscount: (id: string) => Promise<boolean>;
   rollbackRequest: (id: string, motivo: string) => Promise<boolean>;
@@ -301,14 +295,14 @@ function friendlyAuthError(err: unknown): string {
   }
 }
 
-/** Solicitações de vistoriador AMETA nunca passam por NF: normaliza status antigos. */
+/** Solicitações de vistoriador AMETA nunca passam por NF: normaliza status legados sem pular pagamento. */
 function normalizeRequest(r: AdvanceRequest): AdvanceRequest {
   const isAmeta = r.requesterRole === 'vistoria_ameta';
   if (
     isAmeta &&
     (r.status === 'Em análise financeira' || r.status === 'Autorizado emitir Nota Fiscal')
   ) {
-    return { ...r, status: 'Aguardando comprovante' as RequestStatus };
+    return { ...r, status: (r.payment ? 'Pago' : 'Aguardando pagamento') as RequestStatus };
   }
   return r;
 }
@@ -655,17 +649,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
 
-    // Check permissions: Admin can rollback any stage. Finance can only rollback payment or accountability stages.
     const isCoord = currentUser.role === 'admin';
     const isFin = currentUser.role === 'financeiro';
     if (!isCoord && !isFin) {
-      alert('Você não tem permissão para voltar a etapa.');
+      setSyncError('Você não tem permissão para voltar a etapa.');
       return false;
     }
 
     const st = req.status;
     let targetStatus: RequestStatus = 'Solicitação enviada';
-    const isAmeta = req.requesterRole === 'vistoria_ameta';
+    const isAmeta =
+      req.requesterRole === 'vistoria_ameta' ||
+      users.find((u) => u.id === req.operatorId)?.role === 'vistoria_ameta';
 
     if (
       st === 'Em análise financeira' ||
@@ -685,30 +680,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } else if (st === 'Aguardando pagamento') {
       targetStatus = isAmeta ? 'Solicitação enviada' : 'Nota Fiscal em conferência';
     } else if (st === 'Pago') {
-      if (!isCoord && !isFin) return false;
       targetStatus = 'Aguardando pagamento';
-    } else if (st === 'Aguardando comprovante' || st === 'Aguardando prestação de contas') {
+    } else if (st === 'Aguardando comprovante') {
+      targetStatus = isAmeta ? 'Aguardando pagamento' : 'Pago';
+    } else if (st === 'Aguardando prestação de contas') {
       targetStatus = 'Pago';
     } else if (st === 'Prestação em análise' || st === 'Prestação devolvida para ajustes') {
-      targetStatus = isAmeta ? 'Aguardando comprovante' : 'Aguardando prestação de contas';
+      targetStatus = isAmeta ? 'Pago' : 'Aguardando prestação de contas';
     } else if (
       st === 'Aguardando devolução de saldo' ||
       st === 'Aguardando aprovação de reembolso'
     ) {
-      targetStatus = 'Prestação em análise';
+      targetStatus = isAmeta ? 'Pago' : 'Prestação em análise';
     } else if (st === 'Finalizado') {
-      targetStatus = isAmeta ? 'Aguardando comprovante' : 'Prestação em análise';
+      targetStatus = isAmeta ? 'Pago' : 'Prestação em análise';
     }
 
-    // If discount was confirmed, warn or undo
     const patch: Partial<AdvanceRequest> = {};
     if (req.discount?.descontado) {
       patch.discount = undefined;
     }
 
+    let extraComment = '';
+    const isRollingBackPayment =
+      isAmeta && (st === 'Pago' || st === 'Aguardando comprovante') && targetStatus === 'Aguardando pagamento';
+
+    if (isRollingBackPayment) {
+      if (req.payment) {
+        const reversedEntry = {
+          ...req.payment,
+          reversedAt: new Date().toISOString(),
+          reversedBy: currentUser.name,
+          reason: motivo,
+        };
+        patch.reversedPayments = [reversedEntry, ...(req.reversedPayments || [])];
+        extraComment = ` | Pagamento ESTORNADO no histórico (R$ ${req.payment.amountPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} via ${req.payment.method} em ${req.payment.date}${req.payment.transactionId ? `, transação ${req.payment.transactionId}` : ''}${req.payment.receiptUrl ? `, comprovante ${req.payment.receiptUrl}` : ''}).`;
+      }
+      patch.payment = undefined;
+      patch.advanceReceiptUrl = undefined;
+      patch.advanceReceiptData = undefined;
+      patch.advancePaidDate = undefined;
+      patch.activityFinalizedByCollaborator = undefined;
+    }
+
+    if (isAmeta && st === 'Finalizado' && targetStatus === 'Pago') {
+      patch.darBaixaDetails = undefined;
+    }
+
     const ok = await persistRequest(
       withHistory(req, `Etapa revertida por ${currentUser.name}: ${motivo}`, {
-        comment: `De: ${st} → Para: ${targetStatus}. Motivo: ${motivo}`,
+        comment: `De: ${st} → Para: ${targetStatus}. Motivo: ${motivo}${extraComment}`,
         statusAfter: targetStatus,
         patch,
       })
@@ -721,7 +742,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         { recipientUid: req.operatorId }
       );
 
-      const targetUser = users.find(u => u.id === req.operatorId);
+      const targetUser = users.find((u) => u.id === req.operatorId);
       if (targetUser?.email) {
         void enviarEmailFirestore({
           to: targetUser.email,
@@ -733,44 +754,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return ok;
   };
 
-  // Reversão solicitada pelo usuário (retroceder 006 e 002) executada de forma segura
-  useEffect(() => {
-    if (!currentUser) return;
-    const isCoord = currentUser.role === 'admin' || currentUser.role === 'financeiro';
-    if (!isCoord) return;
-    if (sessionStorage.getItem('auto_retroceder_006_002_done_v2')) return;
-
-    const candidates = requests.filter((r) => {
-      const c = (r.code || '').toLowerCase();
-      const id = (r.id || '').toLowerCase();
-      return (
-        c.includes('006') ||
-        c.includes('002') ||
-        id.includes('006') ||
-        id.includes('002')
-      );
-    });
-
-    if (candidates.length > 0) {
-      sessionStorage.setItem('auto_retroceder_006_002_done_v2', 'true');
-      candidates.forEach((cand) => {
-        if (cand.status !== 'Solicitação enviada') {
-          void rollbackRequest(cand.id, 'Reversão solicitada pelo usuário (retroceder 006 e 002)');
-        }
-      });
-    }
-  }, [requests, currentUser?.id]);
-
   const compensarSaldoAmeta = async (
     colaboradorId: string,
     novoRequestId: string,
     valorAbatido: number
   ): Promise<boolean> => {
     if (!currentUser) return false;
+    // Saldo disponível só considera solicitações AMETA efetivamente pagas (Pago ou Finalizado)
     const eligible = requests.filter(
       (r) =>
         r.operatorId === colaboradorId &&
         r.requesterRole === 'vistoria_ameta' &&
+        r.requestType !== 'reembolso' &&
+        Boolean(r.payment) &&
+        (r.status === 'Pago' || r.status === 'Finalizado') &&
         (r.saldoRestante || 0) > 0 &&
         !r.saldoCompensadoEm
     );
@@ -781,7 +778,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const deduction = Math.min(req.saldoRestante || 0, remainingToDeduct);
       remainingToDeduct -= deduction;
       const newSaldoRestante = (req.saldoRestante || 0) - deduction;
-      await persistRequest(
+      const ok = await persistRequest(
         withHistory(req, `Saldo compensado no chamado ${novoRequestId}`, {
           comment: `Abatido R$ ${deduction.toFixed(2)} para a nova solicitação ${novoRequestId}.`,
           statusAfter: req.status,
@@ -794,6 +791,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           },
         })
       );
+      if (!ok) return false;
     }
     return true;
   };
@@ -869,7 +867,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return ok;
   };
 
-  const createRequest = (data: {
+  const createRequest = async (data: {
     project?: 'Ericsson' | 'Nokia';
     requestType?: 'adiantamento' | 'reembolso';
     pixKey?: string;
@@ -880,8 +878,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     description: string;
     activities?: string;
     amountRequested?: number;
-  }) => {
-    if (!currentUser) return;
+  }): Promise<boolean> => {
+    if (!currentUser) return false;
     const newCode = nextRequestCode();
     const now = new Date().toISOString();
     const reqType = data.requestType || 'adiantamento';
@@ -927,12 +925,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         status: 'pendente',
       };
     }
-    void persistRequest(newReq);
+    const ok = await persistRequest(newReq);
+    if (!ok) return false;
     addNotification(
       reqType === 'reembolso' ? 'Nova Solicitação de Reembolso' : 'Nova Solicitação',
       `Solicitação ${newCode} (${reqType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}) de ${currentUser.name} enviada para análise.`,
       { recipientRoles: ['admin', 'financeiro'] }
     );
+    return true;
   };
 
   const updateRequest = async (
@@ -994,59 +994,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return ok;
   };
 
-  const approveInternalAdvance = async (
-    id: string,
-    approvedAmount: number,
-    receipt?: { fileName: string; dataUrl?: string },
-    comment?: string
-  ): Promise<boolean> => {
-    if (!currentUser) return false;
-    const req = requests.find((r) => r.id === id);
-    if (!req) return false;
-
-    const today = new Date().toISOString().substring(0, 10);
-    const amountNote = `Valor aprovado e adiantado: R$ ${approvedAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`;
-    const fullComment = [
-      amountNote,
-      comment,
-      receipt?.fileName ? `Comprovante de Adiantamento: ${receipt.fileName}` : '',
-    ]
-      .filter(Boolean)
-      .join(' — ');
-
-    const paymentData: PaymentData = {
-      amountPaid: approvedAmount,
-      date: today,
-      method: 'PIX',
-      transactionId: `ADV-INT-${Date.now().toString(36).toUpperCase()}`,
-      receiptUrl: receipt?.fileName,
-      receiptData: receipt?.dataUrl,
-    };
-
-    const ok = await persistRequest(
-      withHistory(req, 'Adiantamento Interno Aprovado e Pago', {
-        comment: fullComment,
-        statusAfter: 'Aguardando comprovante',
-        patch: {
-          amountRequested: approvedAmount,
-          advancePaidDate: today,
-          advanceReceiptUrl: receipt?.fileName,
-          advanceReceiptData: receipt?.dataUrl,
-          payment: paymentData,
-        },
-      })
-    );
-
-    if (ok) {
-      addNotification(
-        'Adiantamento Pago',
-        `Seu adiantamento ${req.code} de R$ ${approvedAmount.toFixed(2)} foi aprovado e o comprovante anexado.`,
-        { recipientUid: req.operatorId }
-      );
-    }
-    return ok;
-  };
-
   const darBaixaAmeta = async (
     id: string,
     details: {
@@ -1058,8 +1005,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   ): Promise<boolean> => {
     if (!currentUser) return false;
+    const isGestor = currentUser.role === 'admin' || currentUser.role === 'financeiro';
+    if (!isGestor) {
+      setSyncError('Apenas o gestor pode concluir ou dar baixa em solicitações AMETA.');
+      return false;
+    }
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
+    if (!req.payment || (req.status !== 'Pago' && req.status !== 'Aguardando comprovante')) {
+      setSyncError('Só é possível concluir solicitações AMETA já pagas e com comprovante de pagamento registrado.');
+      return false;
+    }
 
     const today = new Date().toISOString().substring(0, 10);
     let nextStatus: RequestStatus = 'Finalizado';
@@ -1191,19 +1147,35 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return ok;
   };
 
-  const approveRequest = (id: string, comment?: string, approvedAmount?: number) => {
-    if (!currentUser) return;
+  const approveRequest = async (
+    id: string,
+    comment?: string,
+    approvedAmount?: number
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
-    if (!req) return;
+    if (!req) return false;
     const isAmeta =
       req.requesterRole === 'vistoria_ameta' ||
       users.find((u) => u.id === req.operatorId)?.role === 'vistoria_ameta';
+
+    if (isAmeta && req.status !== 'Solicitação enviada') {
+      setSyncError('Esta solicitação AMETA não está na etapa "Solicitação enviada" para aprovação.');
+      return false;
+    }
 
     const validAmount =
       approvedAmount !== undefined && !Number.isNaN(approvedAmount) && approvedAmount > 0
         ? approvedAmount
         : undefined;
 
+    const finalAmount = validAmount !== undefined ? validAmount : req.amountRequested;
+    if (isAmeta && (!finalAmount || finalAmount <= 0)) {
+      setSyncError('Informe um valor válido definido pelo coordenador antes de aprovar.');
+      return false;
+    }
+
+    // AMETA: aprova APENAS para "Aguardando pagamento", SEM criar payment, SEM marcar Pago e SEM ir para Comprovantes.
     const nextStatus: RequestStatus = isAmeta ? 'Aguardando pagamento' : 'Em análise financeira';
     const actionTitle = isAmeta
       ? 'Solicitação Aprovada pelo Coordenador (Sem NF - Aguardando Pagamento)'
@@ -1212,70 +1184,101 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const amountNote = validAmount
       ? `Valor definido pelo Coordenador: R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
       : '';
-    const fullComment = [amountNote, comment].filter(Boolean).join(' — ') || undefined;
+    const fullComment = [amountNote, comment?.trim()].filter(Boolean).join(' — ') || undefined;
 
-    void persistRequest(
+    const ok = await persistRequest(
       withHistory(req, actionTitle, {
         comment: fullComment,
         statusAfter: nextStatus,
-        patch: { amountRequested: validAmount !== undefined ? validAmount : req.amountRequested },
+        patch: {
+          amountRequested: finalAmount,
+          ...(isAmeta
+            ? {
+                payment: undefined,
+                advanceReceiptUrl: undefined,
+                advanceReceiptData: undefined,
+                advancePaidDate: undefined,
+              }
+            : {}),
+        },
       })
     );
 
-    addNotification(
-      'Solicitação Aprovada',
-      isAmeta
-        ? `Sua solicitação ${req.code} foi aprovada sem necessidade de NF e enviada para pagamento pelo financeiro.`
-        : validAmount
-        ? `Sua solicitação ${req.code} foi aprovada com valor de R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`
-        : `Sua solicitação ${req.code} foi aprovada.`,
-      { recipientUid: req.operatorId }
-    );
+    if (!ok) return false;
+
+    if (isAmeta) {
+      addNotification(
+        'Solicitação Aprovada',
+        `${req.code} aprovada, aguardando pagamento`,
+        { recipientRoles: ['admin', 'financeiro'] }
+      );
+      addNotification(
+        'Solicitação Aprovada',
+        `Sua solicitação ${req.code} foi aprovada (R$ ${finalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) e encaminhada para pagamento pelo financeiro.`,
+        { recipientUid: req.operatorId }
+      );
+    } else {
+      addNotification(
+        'Solicitação Aprovada',
+        validAmount
+          ? `Sua solicitação ${req.code} foi aprovada com valor de R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`
+          : `Sua solicitação ${req.code} foi aprovada.`,
+        { recipientUid: req.operatorId }
+      );
+    }
+
+    return true;
   };
 
-  const rejectRequest = (id: string, reason: string) => {
-    if (!currentUser) return;
+  const rejectRequest = async (id: string, reason: string): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
-    if (!req) return;
-    void persistRequest(
+    if (!req) return false;
+    const ok = await persistRequest(
       withHistory(req, 'Solicitação Rejeitada', { comment: reason, statusAfter: 'Rejeitado' })
     );
+    if (!ok) return false;
     addNotification('Solicitação Rejeitada', `Sua solicitação ${req.code} foi rejeitada.`, {
       recipientUid: req.operatorId,
     });
+    return true;
   };
 
-  const returnRequestForAdjustment = (id: string, reason: string) => {
-    if (!currentUser) return;
+  const returnRequestForAdjustment = async (id: string, reason: string): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
-    if (!req) return;
-    void persistRequest(
+    if (!req) return false;
+    const ok = await persistRequest(
       withHistory(req, 'Solicitação Devolvida para Ajustes', {
         comment: reason,
         statusAfter: 'Aguardando ajustes',
       })
     );
+    if (!ok) return false;
     addNotification('Ajustes Solicitados', `Sua solicitação ${req.code} precisa de ajustes.`, {
       recipientUid: req.operatorId,
     });
+    return true;
   };
 
-  const authorizeInvoice = (id: string, observation: string) => {
-    if (!currentUser) return;
+  const authorizeInvoice = async (id: string, observation: string): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
-    if (!req) return;
-    void persistRequest(
+    if (!req) return false;
+    const ok = await persistRequest(
       withHistory(req, 'Emissão de Nota Fiscal Autorizada', {
         comment: observation,
         statusAfter: 'Autorizado emitir Nota Fiscal',
         patch: { invoiceAuthorized: true, invoiceObservation: observation },
       })
     );
+    if (!ok) return false;
     addNotification(
       'NF Autorizada',
       `Emissão de Nota Fiscal autorizada para sua solicitação ${req.code}.`,
       { recipientUid: req.operatorId }
     );
+    return true;
   };
 
   const submitInvoice = async (
@@ -1302,14 +1305,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const reviewInvoice = (id: string, approved: boolean, comment?: string) => {
-    if (!currentUser) return;
+  const reviewInvoice = async (
+    id: string,
+    approved: boolean,
+    comment?: string
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
-    if (!req) return;
+    if (!req) return false;
     const newStatus: RequestStatus = approved
       ? 'Aguardando pagamento'
       : 'Nota Fiscal devolvida para correção';
-    void persistRequest(
+    const ok = await persistRequest(
       withHistory(
         req,
         approved ? 'Nota Fiscal Aprovada' : 'Nota Fiscal Devolvida para Correção',
@@ -1328,19 +1335,41 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       )
     );
+    if (!ok) return false;
     addNotification(
       approved ? 'NF Aprovada' : 'NF Devolvida',
       `A Nota Fiscal da sua solicitação ${req.code} foi ${approved ? 'aprovada' : 'devolvida para correção'}.`,
       { recipientUid: req.operatorId }
     );
+    return true;
   };
 
   const registerPayment = async (id: string, paymentData: PaymentData): Promise<boolean> => {
     if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
-    const isAmeta = req.requesterRole === 'vistoria_ameta';
-    const statusAfter: RequestStatus = isAmeta ? 'Aguardando comprovante' : 'Pago';
+
+    if (req.status !== 'Aguardando pagamento') {
+      setSyncError('Só é possível registrar pagamento para solicitações com status "Aguardando pagamento".');
+      return false;
+    }
+
+    if (!paymentData.receiptUrl || !paymentData.receiptData) {
+      setSyncError('É obrigatório anexar o comprovante de pagamento (PDF/JPG/PNG) para registrar como Pago.');
+      return false;
+    }
+
+    if (!paymentData.amountPaid || Number.isNaN(paymentData.amountPaid) || paymentData.amountPaid <= 0) {
+      setSyncError('Informe um valor pago válido.');
+      return false;
+    }
+
+    const isAmeta =
+      req.requesterRole === 'vistoria_ameta' ||
+      users.find((u) => u.id === req.operatorId)?.role === 'vistoria_ameta';
+
+    // Etapa 3: somente aqui o status vira "Pago" (tanto AMETA quanto Externo).
+    const statusAfter: RequestStatus = 'Pago';
 
     const patch: Partial<AdvanceRequest> = {
       payment: paymentData,
@@ -1350,8 +1379,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const ok = await persistRequest(
-      withHistory(req, isAmeta ? 'Pagamento de Adiantamento Efetuado (AMETA)' : 'Pagamento Registrado', {
-        comment: `Valor de R$ ${paymentData.amountPaid.toFixed(2)} pago via ${paymentData.method}. Comprovante de pagamento anexado pelo financeiro.`,
+      withHistory(req, isAmeta ? 'Pagamento de Adiantamento Realizado (AMETA)' : 'Pagamento Registrado', {
+        comment: `Valor de R$ ${paymentData.amountPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} pago via ${paymentData.method}${paymentData.transactionId ? ` (ID: ${paymentData.transactionId})` : ''}. Comprovante anexado: ${paymentData.receiptUrl}.`,
         statusAfter,
         patch,
       })
@@ -1359,19 +1388,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!ok) return false;
 
     addNotification(
-      'Pagamento Efetuado',
+      'Pagamento realizado',
       isAmeta
-        ? `O adiantamento de R$ ${paymentData.amountPaid.toFixed(2)} da sua solicitação ${req.code} foi pago via PIX. Comprovante disponível para consulta.`
+        ? `Pagamento realizado para a solicitação ${req.code} (R$ ${paymentData.amountPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} via ${paymentData.method}). Veja o comprovante em Minhas Solicitações.`
         : `Pagamento da sua solicitação ${req.code} registrado com sucesso.`,
       { recipientUid: req.operatorId }
     );
 
-    const targetUser = users.find(u => u.id === req.operatorId);
+    const targetUser = users.find((u) => u.id === req.operatorId);
     if (targetUser?.email) {
       void enviarEmailFirestore({
         to: targetUser.email,
         subject: `[AMETA] Pagamento Realizado - ${req.code}`,
-        html: `<p>Olá <strong>${targetUser.name}</strong>,</p><p>O pagamento de <strong>R$ ${paymentData.amountPaid.toFixed(2)}</strong> referente à solicitação <strong>${req.code}</strong> foi efetuado via ${paymentData.method}.</p><p>O comprovante de pagamento já está disponível no sistema.</p>`,
+        html: `<p>Olá <strong>${targetUser.name}</strong>,</p><p>O pagamento de <strong>R$ ${paymentData.amountPaid.toFixed(2)}</strong> referente à solicitação <strong>${req.code}</strong> foi efetuado via ${paymentData.method}.</p><p>O comprovante de pagamento já está disponível no sistema em Minhas Solicitações.</p>`,
       });
     }
 
@@ -1514,23 +1543,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const finalizeActivity = (requestId: string) => {
-    if (!currentUser) return;
+  const finalizeActivity = async (requestId: string): Promise<boolean> => {
+    if (!currentUser) return false;
     const req = requests.find((r) => r.id === requestId);
-    if (!req) return;
-    void persistRequest(
-      withHistory(req, 'Atividade Finalizada', {
-        comment: 'Vistoriador AMETA finalizou a atividade com os comprovantes anexados.',
-        statusAfter: 'Finalizado',
+    if (!req) return false;
+
+    const isGestor = currentUser.role === 'admin' || currentUser.role === 'financeiro';
+    const isEligibleStatus = req.status === 'Pago' || req.status === 'Aguardando comprovante';
+
+    if (!req.payment || !isEligibleStatus) {
+      setSyncError('A solicitação precisa estar paga e com comprovante de pagamento registrado antes de finalizar.');
+      return false;
+    }
+
+    // Só o gestor pode alterar status de Pago/Aguardando comprovante para Finalizado (pela conferência em Comprovantes).
+    if (isGestor) {
+      const ok = await persistRequest(
+        withHistory(req, 'Conferência Concluída pelo Gestor', {
+          comment: `Conferência de comprovantes concluída por ${currentUser.name}. Solicitação finalizada.`,
+          statusAfter: 'Finalizado',
+        })
+      );
+      if (!ok) return false;
+      addNotification(
+        'Conferência Concluída',
+        `A conferência dos comprovantes da solicitação ${req.code} foi concluída e o processo foi Finalizado.`,
+        { recipientUid: req.operatorId }
+      );
+      return true;
+    }
+
+    // Colaborador AMETA clica "Finalizar Atividade": registra conclusão e avisa gestor, mantendo status Pago para conferência.
+    const ok = await persistRequest(
+      withHistory(req, 'Atividade Finalizada pelo Colaborador', {
+        comment: `${currentUser.name} finalizou a atividade com os comprovantes anexados. Aguardando conferência do gestor.`,
+        statusAfter: req.status,
+        patch: {
+          activityFinalizedByCollaborator: {
+            date: new Date().toISOString(),
+            authorId: currentUser.id,
+            authorName: currentUser.name,
+          },
+        },
       })
     );
+    if (!ok) return false;
     addNotification(
       'Atividade Finalizada',
-      `A solicitação ${req.code} (${req.operatorName}) foi finalizada com sucesso.`,
-      currentUser.id === req.operatorId
-        ? { recipientRoles: ['admin', 'financeiro'] }
-        : { recipientUid: req.operatorId }
+      `${currentUser.name} finalizou a atividade da solicitação ${req.code}. Aguardando conferência em Comprovantes.`,
+      { recipientRoles: ['admin', 'financeiro'] }
     );
+    return true;
   };
 
   const reviewAccountability = (id: string, approved: boolean, comment?: string) => {
@@ -2119,7 +2182,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createRequest,
         updateRequest,
         approveRequest,
-        approveInternalAdvance,
         darBaixaAmeta,
         payReimbursement,
         rejectRequest,

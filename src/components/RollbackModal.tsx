@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { AdvanceRequest, RequestStatus } from '../types';
-import { RotateCcw, AlertTriangle, X, CheckCircle2 } from 'lucide-react';
+import { RotateCcw, AlertTriangle, X, AlertCircle } from 'lucide-react';
 
 interface RollbackModalProps {
   request: AdvanceRequest;
@@ -11,6 +11,22 @@ interface RollbackModalProps {
 function getPreviousStage(req: AdvanceRequest): RequestStatus {
   const st = req.status;
   const isAmeta = req.requesterRole === 'vistoria_ameta';
+
+  if (isAmeta) {
+    if (st === 'Finalizado') return 'Pago';
+    if (
+      st === 'Aguardando devolução de saldo' ||
+      st === 'Aguardando aprovação de reembolso' ||
+      st === 'Prestação em análise' ||
+      st === 'Prestação devolvida para ajustes'
+    ) {
+      return 'Pago';
+    }
+    if (st === 'Pago' || st === 'Aguardando comprovante') {
+      return 'Aguardando pagamento';
+    }
+    return 'Solicitação enviada';
+  }
 
   if (
     st === 'Em análise financeira' ||
@@ -31,7 +47,7 @@ function getPreviousStage(req: AdvanceRequest): RequestStatus {
     return 'Autorizado emitir Nota Fiscal';
   }
   if (st === 'Aguardando pagamento') {
-    return isAmeta ? 'Solicitação enviada' : 'Nota Fiscal em conferência';
+    return 'Nota Fiscal em conferência';
   }
   if (st === 'Pago') {
     return 'Aguardando pagamento';
@@ -40,7 +56,7 @@ function getPreviousStage(req: AdvanceRequest): RequestStatus {
     return 'Pago';
   }
   if (st === 'Prestação em análise' || st === 'Prestação devolvida para ajustes') {
-    return isAmeta ? 'Aguardando comprovante' : 'Aguardando prestação de contas';
+    return 'Aguardando prestação de contas';
   }
   if (
     st === 'Aguardando devolução de saldo' ||
@@ -49,31 +65,41 @@ function getPreviousStage(req: AdvanceRequest): RequestStatus {
     return 'Prestação em análise';
   }
   if (st === 'Finalizado') {
-    return isAmeta ? 'Aguardando comprovante' : 'Prestação em análise';
+    return 'Prestação em análise';
   }
   return 'Solicitação enviada';
 }
 
 export const RollbackModal: React.FC<RollbackModalProps> = ({ request, onClose }) => {
-  const { rollbackRequest } = useApp();
+  const { rollbackRequest, syncError } = useApp();
   const [motivo, setMotivo] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
+  const isAmeta = request.requesterRole === 'vistoria_ameta';
   const prevStage = getPreviousStage(request);
   const hasDiscount = Boolean(request.discount?.descontado);
+  const willReverseAmetaPayment =
+    isAmeta &&
+    (request.status === 'Pago' || request.status === 'Aguardando comprovante') &&
+    prevStage === 'Aguardando pagamento' &&
+    Boolean(request.payment);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
     if (!motivo.trim()) {
-      alert('Informe o motivo obrigatório para voltar a etapa.');
+      setErrorMsg('Informe o motivo obrigatório para voltar a etapa.');
       return;
     }
     setLoading(true);
     const ok = await rollbackRequest(request.id, motivo.trim());
     setLoading(false);
-    if (ok) {
-      onClose();
+    if (!ok) {
+      setErrorMsg(syncError || 'Não foi possível reverter a etapa. Tente novamente.');
+      return;
     }
+    onClose();
   };
 
   return (
@@ -98,12 +124,22 @@ export const RollbackModal: React.FC<RollbackModalProps> = ({ request, onClose }
           <span className="font-bold uppercase tracking-wider block text-[11px] text-amber-800">
             Transição de Etapa
           </span>
-          <div className="flex items-center gap-2 font-semibold text-slate-900 pt-1">
+          <div className="flex items-center gap-2 font-semibold text-slate-900 pt-1 flex-wrap">
             <span className="bg-white px-2 py-1 rounded border border-amber-200">{request.status}</span>
             <span>→</span>
             <span className="bg-teal-50 text-teal-800 px-2 py-1 rounded border border-teal-200">{prevStage}</span>
           </div>
         </div>
+
+        {willReverseAmetaPayment && (
+          <div className="bg-amber-50 border border-amber-300 rounded-xl p-3 text-xs text-amber-900 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold block">Pagamento será registrado como estornado</span>
+              O pagamento anterior ficará guardado no histórico como estornado e a solicitação voltará para Pagamentos (Aguardando pagamento).
+            </div>
+          </div>
+        )}
 
         {hasDiscount && (
           <div className="bg-red-50 border border-red-200 rounded-xl p-3 text-xs text-red-800 flex items-start gap-2">
@@ -112,6 +148,13 @@ export const RollbackModal: React.FC<RollbackModalProps> = ({ request, onClose }
               <span className="font-bold block">Aviso de Desconto Confirmado</span>
               Esta solicitação possui liquidação/desconto confirmado em relatórios. Ao voltar a etapa, o desconto será automaticamente desmarcado.
             </div>
+          </div>
+        )}
+
+        {errorMsg && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
           </div>
         )}
 
@@ -133,15 +176,16 @@ export const RollbackModal: React.FC<RollbackModalProps> = ({ request, onClose }
           <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
             <button
               type="button"
+              disabled={loading}
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold"
+              className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 font-semibold disabled:opacity-50"
             >
               Cancelar
             </button>
             <button
               type="submit"
               disabled={loading}
-              className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shadow-md flex items-center gap-1.5"
+              className="px-5 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-bold shadow-md flex items-center gap-1.5 disabled:opacity-50"
             >
               <RotateCcw className="w-4 h-4" />
               <span>{loading ? 'Revertendo...' : 'Confirmar Reversão'}</span>

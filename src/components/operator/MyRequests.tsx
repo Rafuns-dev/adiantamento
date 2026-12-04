@@ -21,7 +21,7 @@ import {
 import { AdvanceRequest } from '../../types';
 
 export const MyRequests: React.FC = () => {
-  const { requests, comprovantes, currentUser, darBaixaAmeta } = useApp();
+  const { requests, comprovantes, currentUser } = useApp();
 
   if (!currentUser) return null;
 
@@ -29,10 +29,6 @@ export const MyRequests: React.FC = () => {
   const [statusFilter, setStatusFilter] = useState<string>('todos');
   const [selectedRequest, setSelectedRequest] = useState<AdvanceRequest | null>(null);
   const [editingRequest, setEditingRequest] = useState<AdvanceRequest | null>(null);
-  const [baixaModalReq, setBaixaModalReq] = useState<AdvanceRequest | null>(null);
-  const [baixaNote, setBaixaNote] = useState('');
-  const [submittingBaixa, setSubmittingBaixa] = useState(false);
-  const [toastMsg, setToastMsg] = useState('');
 
   const [viewingDoc, setViewingDoc] = useState<{
     title: string;
@@ -43,6 +39,24 @@ export const MyRequests: React.FC = () => {
 
   const isAmetaUser = currentUser.role === 'vistoria_ameta';
   const myRequests = requests.filter(r => r.operatorId === currentUser.id);
+
+  // Saldo disponível do colaborador AMETA conta SOMENTE solicitações já pagas (Pago ou Finalizado com pagamento registrado)
+  const myPaidAmetaAdvances = myRequests.filter(
+    r =>
+      r.requesterRole === 'vistoria_ameta' &&
+      r.requestType !== 'reembolso' &&
+      Boolean(r.payment) &&
+      (r.status === 'Pago' || r.status === 'Finalizado')
+  );
+  const totalPaidAmetaAmount = myPaidAmetaAdvances.reduce(
+    (acc, r) => acc + (r.payment?.amountPaid || r.amountRequested || 0),
+    0
+  );
+  const totalProvenAmetaAmount = myPaidAmetaAdvances.reduce((acc, r) => {
+    const reqComps = comprovantes.filter(c => c.requestId === r.id);
+    return acc + reqComps.reduce((s, c) => s + (c.valor || 0), 0);
+  }, 0);
+  const availableAmetaBalance = totalPaidAmetaAmount - totalProvenAmetaAmount;
 
   const filteredRequests = myRequests.filter(req => {
     const matchesSearch =
@@ -55,35 +69,6 @@ export const MyRequests: React.FC = () => {
 
     return matchesSearch && matchesStatus;
   });
-
-  const handleConfirmBaixa = async () => {
-    if (!baixaModalReq) return;
-    setSubmittingBaixa(true);
-    const reqComps = comprovantes.filter(c => c.requestId === baixaModalReq.id);
-    const totalExpenses = reqComps.reduce((acc, c) => acc + (c.valor || 0), 0);
-    const advanceAmount = baixaModalReq.amountRequested || 0;
-    const diff = advanceAmount - totalExpenses;
-
-    let balanceType: 'saldo_a_devolver' | 'excedente' | 'zerado' = 'zerado';
-    if (diff > 0) balanceType = 'saldo_a_devolver';
-    else if (diff < 0) balanceType = 'excedente';
-
-    const ok = await darBaixaAmeta(baixaModalReq.id, {
-      totalExpenses,
-      balanceType,
-      balanceAmount: Math.abs(diff),
-      note: baixaNote.trim() || undefined,
-      pixKey: baixaModalReq.pixKey,
-    });
-
-    setSubmittingBaixa(false);
-    if (ok) {
-      setBaixaModalReq(null);
-      setBaixaNote('');
-      setToastMsg(`Baixa no adiantamento ${baixaModalReq.code} registrada com sucesso!`);
-      setTimeout(() => setToastMsg(''), 4000);
-    }
-  };
 
   return (
     <div className="space-y-6">
@@ -140,10 +125,47 @@ export const MyRequests: React.FC = () => {
         </div>
       </div>
 
-      {toastMsg && (
-        <div className="bg-teal-50 border border-teal-200 text-teal-800 p-4 rounded-2xl flex items-center gap-3 text-xs font-bold">
-          <CheckCircle2 className="w-5 h-5 text-teal-600 shrink-0" />
-          <span>{toastMsg}</span>
+      {isAmetaUser && (
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+              Total Adiantado (Pago)
+            </span>
+            <span className="text-xl font-extrabold text-slate-900 tabular-nums mt-1 block">
+              R$ {totalPaidAmetaAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            </span>
+            <span className="text-[11px] text-slate-500 mt-0.5 block">
+              Considera apenas solicitações já pagas
+            </span>
+          </div>
+          <div className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+              Total Comprovado
+            </span>
+            <span className="text-xl font-extrabold text-teal-700 tabular-nums mt-1 block">
+              R$ {totalProvenAmetaAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+            </span>
+            <span className="text-[11px] text-slate-500 mt-0.5 block">
+              Despesas lançadas em Comprovantes
+            </span>
+          </div>
+          <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 shadow-xs">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-teal-400 block">
+              Saldo Disponível do Colaborador
+            </span>
+            <span className="text-xl font-extrabold tabular-nums mt-1 block">
+              {availableAmetaBalance >= 0
+                ? `R$ ${availableAmetaBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                : `- R$ ${Math.abs(availableAmetaBalance).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+            </span>
+            <span className="text-[11px] text-slate-400 mt-0.5 block">
+              {availableAmetaBalance > 0
+                ? 'Saldo em aberto para comprovar/devolver'
+                : availableAmetaBalance < 0
+                ? 'Excedente a reembolsar'
+                : 'Contas zeradas'}
+            </span>
+          </div>
         </div>
       )}
 
@@ -172,13 +194,16 @@ export const MyRequests: React.FC = () => {
                 filteredRequests.map(req => {
                   const reqComps = comprovantes.filter(c => c.requestId === req.id);
                   const totalComprovado = reqComps.reduce((acc, c) => acc + (c.valor || 0), 0);
-                  const advanceAmount = req.amountRequested || 0;
+                  const advanceAmount = req.payment?.amountPaid || req.amountRequested || 0;
                   const saldoDiff = advanceAmount - totalComprovado;
                   const isAmetaReq = req.requesterRole === 'vistoria_ameta';
-                  const needsAdjustment = req.status === 'Aguardando ajustes';
-                  const canDarBaixa =
+                  const isPaidAmeta =
                     isAmetaReq &&
-                    (req.status === 'Aguardando comprovante' || req.status === 'Pago');
+                    Boolean(req.payment) &&
+                    (req.status === 'Pago' ||
+                      req.status === 'Aguardando comprovante' ||
+                      req.status === 'Finalizado');
+                  const needsAdjustment = req.status === 'Aguardando ajustes';
 
                   return (
                     <tr key={req.id} className="hover:bg-slate-50/80 transition-colors">
@@ -239,8 +264,8 @@ export const MyRequests: React.FC = () => {
                             )}
                           </div>
 
-                          {/* Automatic balance display for AMETA / Comprovantes */}
-                          {isAmetaReq && (
+                          {/* Automatic balance display for AMETA ONLY after payment is registered */}
+                          {isPaidAmeta && (
                             <div className="text-[11px] space-y-0.5 pt-1 border-t border-slate-100">
                               <div className="text-slate-500 flex justify-between gap-2">
                                 <span>Total Comprovado:</span>
@@ -265,6 +290,13 @@ export const MyRequests: React.FC = () => {
                                 </div>
                               )}
                             </div>
+                          )}
+                          {isAmetaReq && !isPaidAmeta && req.requestType !== 'reembolso' && (
+                            <span className="block text-[11px] text-slate-400">
+                              {req.status === 'Aguardando pagamento'
+                                ? 'Aguardando pagamento pelo financeiro'
+                                : 'Saldo contabilizado somente após pagamento'}
+                            </span>
                           )}
                         </div>
                       </td>
@@ -292,43 +324,37 @@ export const MyRequests: React.FC = () => {
                             </button>
                           )}
 
-                          {/* Botão para Dar Baixa no Adiantamento AMETA (Requisito 2) */}
-                          {canDarBaixa && (
-                            <button
-                              onClick={() => setBaixaModalReq(req)}
-                              className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-sm transition-colors"
-                              title="Dar baixa e finalizar o adiantamento"
-                            >
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Dar Baixa</span>
-                            </button>
-                          )}
-
-                          {/* Ver Comprovante de Adiantamento se anexado (Requisito 4) */}
-                          {(req.advanceReceiptUrl || req.payment?.receiptUrl) && (
+                          {/* Ver Comprovante de Pagamento (somente quando efetivamente pago) */}
+                          {Boolean(req.payment) && (req.payment?.receiptUrl || req.advanceReceiptUrl) && (
                             <button
                               onClick={() =>
                                 setViewingDoc({
-                                  title: `Comprovante de Adiantamento (${req.code})`,
+                                  title: `Comprovante de Pagamento (${req.code})`,
                                   fileName:
-                                    req.advanceReceiptUrl ||
                                     req.payment?.receiptUrl ||
-                                    'comprovante_adiantamento.pdf',
+                                    req.advanceReceiptUrl ||
+                                    'comprovante_pagamento.pdf',
                                   fileData:
-                                    req.advanceReceiptData || req.payment?.receiptData,
+                                    req.payment?.receiptData || req.advanceReceiptData,
                                   details: [
                                     { label: 'Solicitação', value: req.code },
                                     { label: 'Vistoriador', value: req.operatorName },
                                     {
-                                      label: 'Valor Adiantado',
+                                      label: 'Valor Pago',
                                       value: `R$ ${advanceAmount.toFixed(2)}`,
                                     },
+                                    ...(req.payment?.date
+                                      ? [{ label: 'Data do Pagamento', value: req.payment.date }]
+                                      : []),
+                                    ...(req.payment?.method
+                                      ? [{ label: 'Forma', value: req.payment.method }]
+                                      : []),
                                     ...(req.pixKey ? [{ label: 'Chave PIX', value: req.pixKey }] : []),
                                   ],
                                 })
                               }
                               className="px-2.5 py-1.5 bg-slate-900 hover:bg-slate-800 text-teal-400 rounded-xl text-xs font-semibold flex items-center gap-1 transition-colors"
-                              title="Ver Comprovante de Pagamento/Adiantamento"
+                              title="Ver Comprovante de Pagamento"
                             >
                               <DollarSign className="w-3.5 h-3.5" />
                               <span className="hidden sm:inline">Comprovante</span>
@@ -412,129 +438,6 @@ export const MyRequests: React.FC = () => {
         </div>
       )}
 
-      {/* Modal de Baixa do Adiantamento AMETA (Requisito 2 & 5) */}
-      {baixaModalReq && (() => {
-        const reqComps = comprovantes.filter(c => c.requestId === baixaModalReq.id);
-        const totalExpenses = reqComps.reduce((acc, c) => acc + (c.valor || 0), 0);
-        const advanceAmount = baixaModalReq.amountRequested || 0;
-        const diff = advanceAmount - totalExpenses;
-
-        return (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg overflow-hidden p-6 space-y-6">
-              <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-xl bg-teal-50 text-teal-600 flex items-center justify-center font-bold">
-                    <CheckCircle2 className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h3 className="font-extrabold text-slate-900 text-base">
-                      Dar Baixa no Adiantamento
-                    </h3>
-                    <p className="text-xs text-slate-500">
-                      {baixaModalReq.code} • {baixaModalReq.destination}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  onClick={() => setBaixaModalReq(null)}
-                  className="text-slate-400 hover:text-slate-600"
-                >
-                  ✕
-                </button>
-              </div>
-
-              {/* Automatic balance calculation */}
-              <div className="bg-slate-50 rounded-2xl p-4 border border-slate-200 space-y-3 text-xs">
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-500">Valor do Adiantamento:</span>
-                  <span className="font-extrabold text-slate-900 text-sm tabular-nums">
-                    R$ {advanceAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-                <div className="flex justify-between items-center">
-                  <span className="text-slate-500">Total de Comprovantes ({reqComps.length}):</span>
-                  <span className="font-extrabold text-teal-700 text-sm tabular-nums">
-                    R$ {totalExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                  </span>
-                </div>
-                <div className="pt-3 border-t border-slate-200">
-                  <span className="text-slate-500 block mb-1 font-semibold uppercase text-[10px]">
-                    Cálculo Automático de Saldo:
-                  </span>
-                  {diff > 0 ? (
-                    <div className="bg-amber-50 border border-amber-200 text-amber-900 p-3 rounded-xl space-y-0.5">
-                      <div className="font-bold text-sm">
-                        Saldo a Devolver: R${' '}
-                        {diff.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                      </div>
-                      <p className="text-[11px] text-amber-800">
-                        O total comprovado foi menor que o adiantamento. O saldo restante deve ser devolvido à AMETA.
-                      </p>
-                    </div>
-                  ) : diff < 0 ? (
-                    <div className="bg-indigo-50 border border-indigo-200 text-indigo-900 p-3 rounded-xl space-y-0.5">
-                      <div className="font-bold text-sm">
-                        Reembolso Devido: R${' '}
-                        {Math.abs(diff).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                      </div>
-                      <p className="text-[11px] text-indigo-800">
-                        O total gasto superou o adiantamento. A solicitação será encaminhada para o Financeiro aprovar e efetuar o reembolso na chave PIX informada.
-                      </p>
-                    </div>
-                  ) : (
-                    <div className="bg-teal-50 border border-teal-200 text-teal-900 p-3 rounded-xl font-bold text-sm">
-                      Contas 100% zeradas e conferidas!
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {diff < 0 && (
-                <div className="text-xs bg-indigo-50/70 border border-indigo-100 p-3 rounded-xl flex items-center gap-2">
-                  <KeyRound className="w-4 h-4 text-indigo-600 shrink-0" />
-                  <span className="text-indigo-900 font-medium">
-                    Chave PIX para crédito do reembolso:{' '}
-                    <strong>{baixaModalReq.pixKey || 'Não informada na solicitação'}</strong>
-                  </span>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Observações da Baixa (Opcional)
-                </label>
-                <textarea
-                  rows={2}
-                  placeholder="Ex: Viagem concluída, todos os comprovantes das vistorias foram anexados."
-                  value={baixaNote}
-                  onChange={e => setBaixaNote(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
-                />
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  type="button"
-                  onClick={() => setBaixaModalReq(null)}
-                  className="px-4 py-2.5 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={submittingBaixa}
-                  onClick={handleConfirmBaixa}
-                  className="px-5 py-2.5 rounded-xl bg-teal-600 hover:bg-teal-500 text-white text-xs font-bold shadow-md disabled:opacity-50 flex items-center gap-1.5"
-                >
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>{submittingBaixa ? 'Gravando...' : 'Confirmar Baixa'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        );
-      })()}
     </div>
   );
 };

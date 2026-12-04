@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AdvanceRequest, ComprovanteServico, ExpenseCategory, NotaFiscalEquipe } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
+import { RollbackModal } from '../RollbackModal';
 import { downloadFile, isImageFile, isPdfFile, prepareUploadFile } from '../../utils/fileHelpers';
 import {
   Camera,
@@ -17,6 +18,7 @@ import {
   X,
   Plus,
   Calculator,
+  RotateCcw,
 } from 'lucide-react';
 
 interface StagedComprovanteItem {
@@ -43,6 +45,7 @@ export const ComprovantesArea: React.FC = () => {
     darBaixaAmeta,
     logDownloadAuditoria,
     resolveAuthenticatedStorageUrl,
+    syncError,
   } = useApp();
 
   const [statusFilter, setStatusFilter] = useState<'Aguardando comprovante' | 'Comprovada' | 'ALL'>(
@@ -83,12 +86,19 @@ export const ComprovantesArea: React.FC = () => {
         r.requesterRole === 'vistoria_ameta' ||
         users.find((u) => u.id === r.operatorId)?.role === 'vistoria_ameta';
       if (!isAmetaReq) return false;
+      if (r.requestType === 'reembolso') return false;
       if (isAmetaTeam && r.operatorId !== currentUser.id) return false;
-      if (r.status === 'Rejeitado' || r.status === 'Cancelado') return false;
-      if (statusFilter !== 'ALL') {
-        if (statusFilter === 'Comprovada' && r.status !== 'Finalizado') return false;
-        if (statusFilter === 'Aguardando comprovante' && r.status === 'Finalizado') return false;
-      }
+
+      // Só entram em Comprovantes solicitações AMETA já pagas (com objeto payment registrado) ou Finalizadas
+      const hasPayment = Boolean(r.payment);
+      const isWaitingReceipt =
+        hasPayment && (r.status === 'Pago' || r.status === 'Aguardando comprovante');
+      const isFinalized = r.status === 'Finalizado';
+
+      if (statusFilter === 'Aguardando comprovante' && !isWaitingReceipt) return false;
+      if (statusFilter === 'Comprovada' && !isFinalized) return false;
+      if (statusFilter === 'ALL' && !isWaitingReceipt && !isFinalized) return false;
+
       if (searchTerm.trim()) {
         const q = searchTerm.trim().toLowerCase();
         const match =
@@ -103,7 +113,13 @@ export const ComprovantesArea: React.FC = () => {
     });
   }, [requests, currentUser, isAmetaTeam, statusFilter, searchTerm, users]);
 
-  const [selectedRequest, setSelectedRequest] = useState<AdvanceRequest | null>(null);
+  const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
+  const selectedRequest = useMemo(
+    () => (selectedRequestId ? requests.find((r) => r.id === selectedRequestId) || null : null),
+    [requests, selectedRequestId]
+  );
+  const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
+  const [finalizing, setFinalizing] = useState(false);
 
   const notasList = useMemo(() => {
     if (isAmetaTeam) return [];
@@ -352,25 +368,47 @@ export const ComprovantesArea: React.FC = () => {
   const totalSentAmount = activeComprovantes.reduce((acc, c) => acc + (c.valor || 0), 0);
   const totalStagedAmount = stagedItems.reduce((acc, s) => acc + s.valor, 0);
   const totalCombinedAmount = totalSentAmount + totalStagedAmount;
-  const targetAmount = selectedNota?.valor || selectedRequest?.amountRequested || 0;
+  const targetAmount =
+    selectedNota?.valor ||
+    selectedRequest?.payment?.amountPaid ||
+    selectedRequest?.amountRequested ||
+    0;
   const balanceDiff = targetAmount - totalCombinedAmount;
 
   const [baixaModalOpen, setBaixaModalOpen] = useState(false);
   const [baixaNote, setBaixaNote] = useState('');
   const [baixaSubmitting, setBaixaSubmitting] = useState(false);
 
-  const handleFinalizeActivity = () => {
-    if (!selectedRequest) return;
-    finalizeActivity(selectedRequest.id);
-    setSelectedRequest(null);
-    showToast(`Solicitação ${selectedRequest.code} finalizada com sucesso!`);
+  const handleFinalizeActivity = async () => {
+    if (!selectedRequest || finalizing) return;
+    setErrorMsg('');
+    setFinalizing(true);
+    const ok = await finalizeActivity(selectedRequest.id);
+    setFinalizing(false);
+    if (!ok) {
+      setErrorMsg(
+        syncError || 'Não foi possível registrar a ação no banco de dados. Tente novamente.'
+      );
+      return;
+    }
+    if (isAdmin) {
+      const code = selectedRequest.code;
+      setSelectedRequestId(null);
+      showToast(`Conferência concluída! Solicitação ${code} marcada como Finalizado.`);
+    } else {
+      showToast(
+        `Atividade finalizada para ${selectedRequest.code}! Aguardando conferência do gestor.`
+      );
+    }
   };
 
   const handleDarBaixa = async () => {
-    if (!selectedRequest) return;
+    if (!selectedRequest || !isAdmin) return;
+    setErrorMsg('');
     setBaixaSubmitting(true);
     const totalExpenses = totalCombinedAmount;
-    const diff = (selectedRequest.amountRequested || 0) - totalExpenses;
+    const paidAmount = selectedRequest.payment?.amountPaid || selectedRequest.amountRequested || 0;
+    const diff = paidAmount - totalExpenses;
     const balanceType = diff > 0 ? 'saldo_a_devolver' : diff < 0 ? 'excedente' : 'zerado';
     const balanceAmount = Math.abs(diff);
 
@@ -379,15 +417,18 @@ export const ComprovantesArea: React.FC = () => {
       balanceType,
       balanceAmount,
       note: baixaNote,
-      pixKey: selectedRequest.pixKey
+      pixKey: selectedRequest.pixKey,
     });
     setBaixaSubmitting(false);
-    if (ok) {
-      setBaixaModalOpen(false);
-      setBaixaNote('');
-      setSelectedRequest(null);
-      showToast(`Baixa do adiantamento ${selectedRequest.code} concluída com sucesso!`);
+    if (!ok) {
+      setErrorMsg(syncError || 'Erro ao registrar baixa. Tente novamente.');
+      return;
     }
+    const code = selectedRequest.code;
+    setBaixaModalOpen(false);
+    setBaixaNote('');
+    setSelectedRequestId(null);
+    showToast(`Baixa do adiantamento ${code} concluída com sucesso!`);
   };
 
   return (
@@ -405,8 +446,8 @@ export const ComprovantesArea: React.FC = () => {
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
             {isAmetaTeam
-              ? 'Selecione uma solicitação aprovada para anexar comprovantes e finalizar a atividade.'
-              : 'Conferência dos adiantamentos e comprovantes de despesas da equipe AMETA (sem exigência de NF).'}
+              ? 'Selecione uma solicitação já paga para anexar comprovantes dos gastos e finalizar a atividade.'
+              : 'Conferência dos adiantamentos pagos e comprovantes de despesas da equipe AMETA (sem exigência de NF).'}
           </p>
         </div>
       </div>
@@ -460,25 +501,35 @@ export const ComprovantesArea: React.FC = () => {
               const reqCompList = comprovantes.filter((c) => c.requestId === req.id);
               const countComp = reqCompList.length;
               const totalCompVal = reqCompList.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
-              const cardDiff = (req.amountRequested || 0) - totalCompVal;
+              const advanceVal = req.payment?.amountPaid || req.amountRequested || 0;
+              const cardDiff = advanceVal - totalCompVal;
               return (
                 <div
                   key={req.id}
                   className="bg-white rounded-2xl border border-slate-200 shadow-xs p-5 flex flex-col justify-between space-y-4 hover:border-teal-400 transition-all"
                 >
                   <div className="space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="font-extrabold text-slate-900 text-base">{req.code}</span>
                       <span
                         className={`px-2.5 py-1 rounded-md text-[10px] font-bold ${
                           req.status === 'Finalizado'
                             ? 'bg-teal-100 text-teal-800 border border-teal-200'
+                            : req.status === 'Pago'
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                             : 'bg-amber-100 text-amber-800 border border-amber-200'
                         }`}
                       >
                         {req.status}
                       </span>
                     </div>
+
+                    {req.activityFinalizedByCollaborator && req.status !== 'Finalizado' && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Atividade finalizada • Aguardando conferência</span>
+                      </div>
+                    )}
 
                     <div>
                       {isAdmin && (
@@ -497,7 +548,7 @@ export const ComprovantesArea: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-slate-500">Valor Adiantamento:</span>
                         <span className="font-bold text-slate-900 tabular-nums">
-                          R$ {req.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          R$ {advanceVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
                       <div className="flex justify-between">
@@ -522,25 +573,38 @@ export const ComprovantesArea: React.FC = () => {
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => {
-                      setSelectedRequest(req);
-                      setSelectedFiles([]);
-                      setStagedItems([]);
-                      setValorInput('');
-                      setDescricao('');
-                      setErrorMsg('');
-                      setProgress(0);
-                    }}
-                    className="w-full py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
-                  >
-                    <Camera className="w-4 h-4" />
-                    <span>
-                      {isAdmin
-                        ? 'Conferir Comprovantes'
-                        : 'Abrir Solicitação e Anexar Comprovantes'}
-                    </span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      onClick={() => {
+                        setSelectedRequestId(req.id);
+                        setSelectedFiles([]);
+                        setStagedItems([]);
+                        setValorInput('');
+                        setDescricao('');
+                        setErrorMsg('');
+                        setProgress(0);
+                      }}
+                      className="w-full py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Camera className="w-4 h-4" />
+                      <span>
+                        {isAdmin
+                          ? 'Conferir Comprovantes'
+                          : 'Abrir Solicitação e Anexar Comprovantes'}
+                      </span>
+                    </button>
+
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setRollbackReq(req)}
+                        className="w-full py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        <span>Voltar Etapa</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               );
             })
@@ -1097,16 +1161,43 @@ export const ComprovantesArea: React.FC = () => {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 {selectedRequest.status !== 'Finalizado' && (
+                  isAdmin ? (
+                    <button
+                      onClick={handleFinalizeActivity}
+                      disabled={finalizing}
+                      className="px-3.5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-colors disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{finalizing ? 'Concluindo...' : 'Concluir Conferência'}</span>
+                    </button>
+                  ) : selectedRequest.activityFinalizedByCollaborator ? (
+                    <span className="px-3 py-1.5 bg-indigo-900/80 border border-indigo-500 text-indigo-100 rounded-xl text-xs font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-teal-400" />
+                      <span>Aguardando conferência</span>
+                    </span>
+                  ) : (
+                    <button
+                      onClick={handleFinalizeActivity}
+                      disabled={finalizing}
+                      className="px-3.5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-colors disabled:opacity-50"
+                    >
+                      <CheckCircle2 className="w-4 h-4" />
+                      <span>{finalizing ? 'Finalizando...' : 'Finalizar Atividade'}</span>
+                    </button>
+                  )
+                )}
+                {isAdmin && (
                   <button
-                    onClick={handleFinalizeActivity}
-                    className="px-3.5 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-md transition-colors"
+                    type="button"
+                    onClick={() => setRollbackReq(selectedRequest)}
+                    className="px-3 py-2 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
                   >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>{isAdmin ? 'Concluir Conferência' : 'Finalizar Atividade'}</span>
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Voltar Etapa</span>
                   </button>
                 )}
                 <button
-                  onClick={() => setSelectedRequest(null)}
+                  onClick={() => setSelectedRequestId(null)}
                   className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
                 >
                   <X className="w-5 h-5" />
@@ -1121,15 +1212,25 @@ export const ComprovantesArea: React.FC = () => {
                   <span className="font-extrabold text-slate-800 uppercase tracking-wider">
                     Dados da Solicitação de Adiantamento (Sem Nota Fiscal)
                   </span>
-                  <span
-                    className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
-                      selectedRequest.status === 'Finalizado'
-                        ? 'bg-teal-100 text-teal-800 border border-teal-200'
-                        : 'bg-amber-100 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    {selectedRequest.status}
-                  </span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span
+                      className={`inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
+                        selectedRequest.status === 'Finalizado'
+                          ? 'bg-teal-100 text-teal-800 border border-teal-200'
+                          : selectedRequest.status === 'Pago'
+                          ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          : 'bg-amber-100 text-amber-800 border border-amber-200'
+                      }`}
+                    >
+                      {selectedRequest.status}
+                    </span>
+                    {selectedRequest.activityFinalizedByCollaborator && selectedRequest.status !== 'Finalizado' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                        Atividade finalizada em{' '}
+                        {new Date(selectedRequest.activityFinalizedByCollaborator.date).toLocaleDateString('pt-BR')}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
@@ -1139,9 +1240,9 @@ export const ComprovantesArea: React.FC = () => {
                     </span>
                   </div>
                   <div>
-                    <span className="text-slate-500 block">Valor Solicitado / Adiantado:</span>
+                    <span className="text-slate-500 block">Valor Adiantado (Pago):</span>
                     <span className="font-extrabold text-slate-900 text-sm tabular-nums">
-                      R$ {selectedRequest.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      R$ {targetAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div>
@@ -1169,21 +1270,34 @@ export const ComprovantesArea: React.FC = () => {
                     </div>
                   )}
 
-                  {selectedRequest.advanceReceiptUrl && (
+                  {(selectedRequest.payment?.receiptUrl || selectedRequest.advanceReceiptUrl) && (
                     <div className="inline-flex items-center gap-2 bg-teal-50 text-teal-800 border border-teal-200 px-3 py-1.5 rounded-xl text-xs">
-                      <span className="font-semibold text-teal-900">Comprovante Adiantamento:</span>
-                      <span className="truncate max-w-[180px] font-medium">{selectedRequest.advanceReceiptUrl}</span>
+                      <span className="font-semibold text-teal-900">Comprovante Pagamento:</span>
+                      <span className="truncate max-w-[180px] font-medium">
+                        {selectedRequest.payment?.receiptUrl || selectedRequest.advanceReceiptUrl}
+                      </span>
                       <button
                         type="button"
                         onClick={() =>
                           setViewingDoc({
-                            title: `Comprovante de Adiantamento - ${selectedRequest.code}`,
-                            fileName: selectedRequest.advanceReceiptUrl || 'comprovante.pdf',
-                            fileData: selectedRequest.advanceReceiptData,
+                            title: `Comprovante de Pagamento - ${selectedRequest.code}`,
+                            fileName:
+                              selectedRequest.payment?.receiptUrl ||
+                              selectedRequest.advanceReceiptUrl ||
+                              'comprovante.pdf',
+                            fileData:
+                              selectedRequest.payment?.receiptData ||
+                              selectedRequest.advanceReceiptData,
                             details: [
                               { label: 'Vistoriador', value: selectedRequest.operatorName },
-                              { label: 'Valor Adiantado', value: `R$ ${selectedRequest.amountRequested.toFixed(2)}` },
-                              { label: 'Data', value: selectedRequest.advancePaidDate || 'Não informada' },
+                              { label: 'Valor Adiantado', value: `R$ ${targetAmount.toFixed(2)}` },
+                              {
+                                label: 'Data',
+                                value:
+                                  selectedRequest.payment?.date ||
+                                  selectedRequest.advancePaidDate ||
+                                  'Não informada',
+                              },
                             ],
                           })
                         }
@@ -1536,7 +1650,7 @@ export const ComprovantesArea: React.FC = () => {
                       <div className="flex justify-between items-center">
                         <span className="text-slate-400">Valor Adiantamento:</span>
                         <span className="font-bold text-white tabular-nums">
-                          R$ {selectedRequest.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          R$ {targetAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
 
@@ -1581,8 +1695,8 @@ export const ComprovantesArea: React.FC = () => {
                         <div className="flex justify-between text-[11px] text-slate-400 font-semibold">
                           <span>Progresso do Gasto</span>
                           <span>
-                            {selectedRequest.amountRequested > 0
-                              ? Math.round((totalCombinedAmount / selectedRequest.amountRequested) * 100)
+                            {targetAmount > 0
+                              ? Math.round((totalCombinedAmount / targetAmount) * 100)
                               : 0}
                             %
                           </span>
@@ -1590,25 +1704,26 @@ export const ComprovantesArea: React.FC = () => {
                         <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
                           <div
                             className={`h-full transition-all ${
-                              totalCombinedAmount > selectedRequest.amountRequested
+                              totalCombinedAmount > targetAmount
                                 ? 'bg-red-500'
-                                : totalCombinedAmount === selectedRequest.amountRequested
+                                : totalCombinedAmount === targetAmount
                                 ? 'bg-teal-400'
                                 : 'bg-teal-500'
                             }`}
                             style={{
                               width: `${Math.min(
                                 100,
-                                selectedRequest.amountRequested > 0
-                                  ? (totalCombinedAmount / selectedRequest.amountRequested) * 100
-                                  : 0
+                                targetAmount > 0 ? (totalCombinedAmount / targetAmount) * 100 : 0
                               )}%`,
                             }}
                           />
                         </div>
-                        {totalCombinedAmount > selectedRequest.amountRequested && (
+                        {totalCombinedAmount > targetAmount && (
                           <div className="bg-red-950/80 border border-red-700 text-red-200 p-2 rounded-lg text-[11px] font-bold flex items-center gap-1.5 mt-2">
-                            <span>Atenção: O total dos comprovantes ultrapassou o adiantamento em R$ {(totalCombinedAmount - selectedRequest.amountRequested).toFixed(2)}!</span>
+                            <span>
+                              Atenção: O total dos comprovantes ultrapassou o adiantamento em R${' '}
+                              {(totalCombinedAmount - targetAmount).toFixed(2)}!
+                            </span>
                           </div>
                         )}
                       </div>
@@ -1616,28 +1731,48 @@ export const ComprovantesArea: React.FC = () => {
 
                     {selectedRequest.status !== 'Finalizado' && (
                       <div className="space-y-2.5">
-                        <button
-                          type="button"
-                          onClick={() => setBaixaModalOpen(true)}
-                          className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-teal-900/40 transition-all flex items-center justify-center gap-2"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          <span>Dar Baixa no Adiantamento</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleFinalizeActivity}
-                          className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5"
-                        >
-                          <span>{isAdmin ? 'Apenas Concluir Conferência' : 'Apenas Finalizar Atividade'}</span>
-                        </button>
+                        {isAdmin ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={finalizing}
+                              onClick={handleFinalizeActivity}
+                              className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-teal-900/40 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                            >
+                              <CheckCircle2 className="w-4 h-4" />
+                              <span>{finalizing ? 'Concluindo...' : 'Concluir Conferência'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setBaixaModalOpen(true)}
+                              className="w-full py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5"
+                            >
+                              <span>Dar Baixa Detalhada (Saldo / Reembolso)</span>
+                            </button>
+                          </>
+                        ) : selectedRequest.activityFinalizedByCollaborator ? (
+                          <div className="w-full py-3 px-3 bg-indigo-950/70 border border-indigo-700 text-indigo-200 rounded-xl text-xs font-bold flex items-center justify-center gap-2 text-center">
+                            <CheckCircle2 className="w-4 h-4 text-teal-400 shrink-0" />
+                            <span>Atividade finalizada! Aguardando conferência do gestor.</span>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={finalizing}
+                            onClick={handleFinalizeActivity}
+                            className="w-full py-3 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold shadow-lg shadow-teal-900/40 transition-all flex items-center justify-center gap-2 disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>{finalizing ? 'Finalizando...' : 'Finalizar Atividade'}</span>
+                          </button>
+                        )}
                       </div>
                     )}
 
                     {selectedRequest.status === 'Finalizado' && (
                       <div className="w-full py-3 bg-teal-900/60 border border-teal-700 text-teal-300 rounded-xl text-xs font-bold flex items-center justify-center gap-2">
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>Adiantamento com Baixa Realizada e Finalizado</span>
+                        <span>Conferência Concluída • Finalizado</span>
                       </div>
                     )}
                   </div>
@@ -1766,6 +1901,18 @@ export const ComprovantesArea: React.FC = () => {
           fileData={viewingDoc.fileData}
           details={viewingDoc.details}
           onClose={() => setViewingDoc(null)}
+        />
+      )}
+
+      {rollbackReq && (
+        <RollbackModal
+          request={rollbackReq}
+          onClose={() => {
+            setRollbackReq(null);
+            if (selectedRequestId === rollbackReq.id) {
+              setSelectedRequestId(null);
+            }
+          }}
         />
       )}
     </div>
