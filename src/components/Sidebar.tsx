@@ -16,6 +16,7 @@ import {
   ChevronRight,
   Camera,
   FileSpreadsheet,
+  ArrowRightLeft,
   X,
 } from 'lucide-react';
 import { ROLE_META } from '../utils/roleConfig';
@@ -68,6 +69,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       accentActive: 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40',
     },
     {
+      id: 'reembolsos',
+      label: 'Reembolso',
+      icon: <ArrowRightLeft className="w-5 h-5" />,
+      accentActive: 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40',
+    },
+    {
       id: 'nota-fiscais',
       label: 'Notas fiscais',
       icon: <FileSpreadsheet className="w-5 h-5" />,
@@ -82,6 +89,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'ameta-dashboard',
       label: 'Início',
       icon: <LayoutDashboard className="w-5 h-5" />,
+      accentActive: 'bg-teal-600 text-white shadow-lg shadow-teal-950/40',
+    },
+    {
+      id: 'reembolsos',
+      label: 'Reembolso',
+      icon: <ArrowRightLeft className="w-5 h-5" />,
       accentActive: 'bg-teal-600 text-white shadow-lg shadow-teal-950/40',
     },
     {
@@ -108,6 +121,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const operatorMenuItems: MenuItem[] = [
     { id: 'op-dashboard', label: 'Dashboard', icon: <LayoutDashboard className="w-5 h-5" /> },
+    { id: 'reembolsos', label: 'Reembolso', icon: <ArrowRightLeft className="w-5 h-5" /> },
     { id: 'op-new-request', label: 'Nova Solicitação', icon: <FilePlus className="w-5 h-5" /> },
     {
       id: 'op-requests',
@@ -124,6 +138,28 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const financeAndAdminMenuItems: MenuItem[] = [
     { id: 'fin-dashboard', label: 'Dashboard Fin. & Coord.', icon: <LayoutDashboard className="w-5 h-5" /> },
     {
+      id: 'reembolsos',
+      label: 'Reembolso',
+      icon: <ArrowRightLeft className="w-5 h-5" />,
+      badge: requests.filter(
+        (r) =>
+          r.requestType === 'reembolso' &&
+          (r.status === 'Aguardando pagamento' || r.status === 'Aguardando aprovação de reembolso')
+      ).length,
+    },
+    {
+      id: 'fin-payments',
+      label: 'Pagamentos',
+      icon: <DollarSign className="w-5 h-5" />,
+      badge: requests.filter((r) => r.status === 'Aguardando pagamento').length,
+    },
+    {
+      id: 'fin-received',
+      label: 'Solicitações Recebidas',
+      icon: <FileText className="w-5 h-5" />,
+      badge: requests.filter((r) => r.status === 'Solicitação enviada').length,
+    },
+    {
       id: 'nota-fiscais',
       label: 'Notas fiscais (Vist. Externo)',
       icon: <FileSpreadsheet className="w-5 h-5" />,
@@ -134,12 +170,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Comprovantes (Vist. AMETA)',
       icon: <Camera className="w-5 h-5" />,
       badge: ametaAguardandoComp,
-    },
-    {
-      id: 'fin-received',
-      label: 'Solicitações Recebidas',
-      icon: <FileText className="w-5 h-5" />,
-      badge: requests.filter((r) => r.status === 'Solicitação enviada').length,
     },
     {
       id: 'fin-auth-nf',
@@ -158,20 +188,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: requests.filter((r) => r.status === 'Nota Fiscal em conferência').length,
     },
     {
-      id: 'fin-payments',
-      label: 'Pagamentos',
-      icon: <DollarSign className="w-5 h-5" />,
-      badge: requests.filter((r) => r.status === 'Aguardando pagamento').length,
-    },
-    {
       id: 'fin-accountability',
       label: 'Prestações de Contas',
       icon: <CheckCircle className="w-5 h-5" />,
       badge: requests.filter(
         (r) =>
           r.status === 'Prestação em análise' ||
-          r.status === 'Aguardando devolução de saldo' ||
-          r.status === 'Aguardando aprovação de reembolso'
+          r.status === 'Aguardando devolução de saldo'
       ).length,
     },
     { id: 'fin-reports', label: 'Relatórios', icon: <BarChart3 className="w-5 h-5" /> },

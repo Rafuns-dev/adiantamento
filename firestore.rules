@@ -312,6 +312,11 @@ service cloud.firestore {
       allow delete: if isValidId(id) && admin();
     }
 
+    match /mail/{id} {
+      allow create: if isValidId(id) && interno();
+      allow read: if isValidId(id) && admin();
+    }
+
     match /test/{docId} {
       allow get: if isSignedIn();
     }

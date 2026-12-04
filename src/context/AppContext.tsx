@@ -44,6 +44,7 @@ import {
   uploadRequestFiles,
   upsertRequestFirestore,
   upsertUserFirestore,
+  enviarEmailFirestore,
 } from '../services/firebaseService';
 import { prepareUploadFile } from '../utils/fileHelpers';
 
@@ -154,6 +155,26 @@ interface AppContextType {
   finalizeActivity: (requestId: string) => void;
   setDiscount: (id: string, opts: { data: string; observacao?: string }) => Promise<boolean>;
   undoDiscount: (id: string) => Promise<boolean>;
+  rollbackRequest: (id: string, motivo: string) => Promise<boolean>;
+  compensarSaldoAmeta: (colaboradorId: string, novoRequestId: string, valorAbatido: number) => Promise<boolean>;
+  createReimbursement: (data: {
+    destination: string;
+    startDate: string;
+    endDate: string;
+    pixKey: string;
+    amountRequested: number;
+    activities: string;
+    items: Array<{
+      id: string;
+      categoria: ExpenseCategory;
+      data: string;
+      valor: number;
+      descricao: string;
+      arquivoPath: string;
+      arquivoNome?: string;
+      arquivoData?: string;
+    }>;
+  }) => Promise<boolean>;
 
   // User Management
   addUser: (
@@ -619,6 +640,235 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return `${prefix}${String(max + 1).padStart(3, '0')}`;
   };
 
+  const nextReimbursementCode = (): string => {
+    const prefix = `REE-${new Date().getFullYear()}-`;
+    const max = requests.reduce((acc, r) => {
+      if (!r.code || !r.code.startsWith(prefix)) return acc;
+      const n = parseInt(r.code.slice(prefix.length), 10);
+      return Number.isNaN(n) ? acc : Math.max(acc, n);
+    }, 0);
+    return `${prefix}${String(max + 1).padStart(3, '0')}`;
+  };
+
+  const rollbackRequest = async (id: string, motivo: string): Promise<boolean> => {
+    if (!currentUser) return false;
+    const req = requests.find((r) => r.id === id);
+    if (!req) return false;
+
+    // Check permissions: Admin can rollback any stage. Finance can only rollback payment or accountability stages.
+    const isCoord = currentUser.role === 'admin';
+    const isFin = currentUser.role === 'financeiro';
+    if (!isCoord && !isFin) {
+      alert('Você não tem permissão para voltar a etapa.');
+      return false;
+    }
+
+    const st = req.status;
+    let targetStatus: RequestStatus = 'Solicitação enviada';
+    const isAmeta = req.requesterRole === 'vistoria_ameta';
+
+    if (
+      st === 'Em análise financeira' ||
+      st === 'Aguardando ajustes' ||
+      st === 'Rejeitado' ||
+      st === 'Cancelado'
+    ) {
+      targetStatus = 'Solicitação enviada';
+    } else if (st === 'Autorizado emitir Nota Fiscal') {
+      targetStatus = 'Em análise financeira';
+    } else if (
+      st === 'Nota Fiscal enviada' ||
+      st === 'Nota Fiscal em conferência' ||
+      st === 'Nota Fiscal devolvida para correção'
+    ) {
+      targetStatus = 'Autorizado emitir Nota Fiscal';
+    } else if (st === 'Aguardando pagamento') {
+      targetStatus = isAmeta ? 'Solicitação enviada' : 'Nota Fiscal em conferência';
+    } else if (st === 'Pago') {
+      if (!isCoord && !isFin) return false;
+      targetStatus = 'Aguardando pagamento';
+    } else if (st === 'Aguardando comprovante' || st === 'Aguardando prestação de contas') {
+      targetStatus = 'Pago';
+    } else if (st === 'Prestação em análise' || st === 'Prestação devolvida para ajustes') {
+      targetStatus = isAmeta ? 'Aguardando comprovante' : 'Aguardando prestação de contas';
+    } else if (
+      st === 'Aguardando devolução de saldo' ||
+      st === 'Aguardando aprovação de reembolso'
+    ) {
+      targetStatus = 'Prestação em análise';
+    } else if (st === 'Finalizado') {
+      targetStatus = isAmeta ? 'Aguardando comprovante' : 'Prestação em análise';
+    }
+
+    // If discount was confirmed, warn or undo
+    const patch: Partial<AdvanceRequest> = {};
+    if (req.discount?.descontado) {
+      patch.discount = undefined;
+    }
+
+    const ok = await persistRequest(
+      withHistory(req, `Etapa revertida por ${currentUser.name}: ${motivo}`, {
+        comment: `De: ${st} → Para: ${targetStatus}. Motivo: ${motivo}`,
+        statusAfter: targetStatus,
+        patch,
+      })
+    );
+
+    if (ok) {
+      addNotification(
+        'Etapa Revertida',
+        `A solicitação ${req.code} teve sua etapa revertida para "${targetStatus}". Motivo: ${motivo}`,
+        { recipientUid: req.operatorId }
+      );
+
+      const targetUser = users.find(u => u.id === req.operatorId);
+      if (targetUser?.email) {
+        void enviarEmailFirestore({
+          to: targetUser.email,
+          subject: `[AMETA] Etapa Revertida - ${req.code}`,
+          html: `<p>Olá <strong>${targetUser.name}</strong>,</p><p>A etapa da sua solicitação <strong>${req.code}</strong> foi revertida para <strong>${targetStatus}</strong>.</p><p><strong>Motivo:</strong> ${motivo}</p>`,
+        });
+      }
+    }
+    return ok;
+  };
+
+  // Reversão solicitada pelo usuário (retroceder 006 e 002) executada de forma segura
+  useEffect(() => {
+    if (!currentUser) return;
+    const isCoord = currentUser.role === 'admin' || currentUser.role === 'financeiro';
+    if (!isCoord) return;
+    if (sessionStorage.getItem('auto_retroceder_006_002_done_v2')) return;
+
+    const candidates = requests.filter((r) => {
+      const c = (r.code || '').toLowerCase();
+      const id = (r.id || '').toLowerCase();
+      return (
+        c.includes('006') ||
+        c.includes('002') ||
+        id.includes('006') ||
+        id.includes('002')
+      );
+    });
+
+    if (candidates.length > 0) {
+      sessionStorage.setItem('auto_retroceder_006_002_done_v2', 'true');
+      candidates.forEach((cand) => {
+        if (cand.status !== 'Solicitação enviada') {
+          void rollbackRequest(cand.id, 'Reversão solicitada pelo usuário (retroceder 006 e 002)');
+        }
+      });
+    }
+  }, [requests, currentUser?.id]);
+
+  const compensarSaldoAmeta = async (
+    colaboradorId: string,
+    novoRequestId: string,
+    valorAbatido: number
+  ): Promise<boolean> => {
+    if (!currentUser) return false;
+    const eligible = requests.filter(
+      (r) =>
+        r.operatorId === colaboradorId &&
+        r.requesterRole === 'vistoria_ameta' &&
+        (r.saldoRestante || 0) > 0 &&
+        !r.saldoCompensadoEm
+    );
+    let remainingToDeduct = valorAbatido;
+    const now = new Date().toISOString();
+    for (const req of eligible) {
+      if (remainingToDeduct <= 0) break;
+      const deduction = Math.min(req.saldoRestante || 0, remainingToDeduct);
+      remainingToDeduct -= deduction;
+      const newSaldoRestante = (req.saldoRestante || 0) - deduction;
+      await persistRequest(
+        withHistory(req, `Saldo compensado no chamado ${novoRequestId}`, {
+          comment: `Abatido R$ ${deduction.toFixed(2)} para a nova solicitação ${novoRequestId}.`,
+          statusAfter: req.status,
+          patch: {
+            saldoRestante: newSaldoRestante,
+            saldoCompensadoEm: {
+              requestId: novoRequestId,
+              data: now,
+            },
+          },
+        })
+      );
+    }
+    return true;
+  };
+
+  const createReimbursement = async (data: {
+    destination: string;
+    startDate: string;
+    endDate: string;
+    pixKey: string;
+    amountRequested: number;
+    activities: string;
+    items: Array<{
+      id: string;
+      categoria: ExpenseCategory;
+      data: string;
+      valor: number;
+      descricao: string;
+      arquivoPath: string;
+      arquivoNome?: string;
+      arquivoData?: string;
+    }>;
+  }): Promise<boolean> => {
+    if (!currentUser) return false;
+    const newCode = nextReimbursementCode();
+    const now = new Date().toISOString();
+    const newReq: AdvanceRequest = {
+      id: 'req-reimb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+      code: newCode,
+      operatorId: currentUser.id,
+      operatorName: currentUser.name,
+      requesterRole: currentUser.role,
+      requestType: 'reembolso',
+      pixKey: data.pixKey.trim(),
+      destination: data.destination,
+      startDate: data.startDate,
+      endDate: data.endDate,
+      purpose: data.activities,
+      description: 'Solicitação de Reembolso de Despesas',
+      activities: data.activities,
+      amountRequested: data.amountRequested,
+      status: 'Aguardando pagamento',
+      createdAt: now,
+      reimbursement: {
+        amount: data.amountRequested,
+        pixKey: data.pixKey.trim(),
+        date: now.substring(0, 10),
+        status: 'pendente',
+        note: data.activities,
+      },
+      reimbursementItems: data.items,
+      history: [
+        {
+          id: 'h-' + Date.now(),
+          date: now,
+          authorId: currentUser.id,
+          authorName: currentUser.name,
+          authorRole: currentUser.role,
+          title: 'Solicitação de Reembolso Enviada para Pagamento',
+          comment: `Reembolso de R$ ${data.amountRequested.toFixed(2)} solicitado com ${data.items.length} comprovante(s) anexado(s). Chave PIX: ${data.pixKey}.`,
+          statusAfter: 'Aguardando pagamento',
+        },
+      ],
+    };
+
+    const ok = await persistRequest(newReq);
+    if (ok) {
+      addNotification(
+        'Novo Reembolso',
+        `O operador ${currentUser.name} solicitou reembolso ${newCode} no valor de R$ ${data.amountRequested.toFixed(2)}.`,
+        { recipientRoles: ['admin', 'financeiro'] }
+      );
+    }
+    return ok;
+  };
+
   const createRequest = (data: {
     project?: 'Ericsson' | 'Nokia';
     requestType?: 'adiantamento' | 'reembolso';
@@ -889,10 +1139,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!req) return false;
 
     const ok = await persistRequest(
-      withHistory(req, 'Reembolso Pago e Finalizado', {
-        comment: `Reembolso de R$ ${paymentInfo.amount.toFixed(2)} pago via ${paymentInfo.method}. ${paymentInfo.note || ''}`,
-        statusAfter: 'Finalizado',
+      withHistory(req, 'Reembolso Pago pelo Financeiro', {
+        comment: `Reembolso de R$ ${paymentInfo.amount.toFixed(2)} pago via ${paymentInfo.method}. Comprovante de pagamento bancário anexado pelo financeiro. ${paymentInfo.note || ''}`,
+        statusAfter: 'Pago',
         patch: {
+          status: 'Pago',
           reimbursement: {
             amount: paymentInfo.amount,
             pixKey: req.reimbursement?.pixKey || req.pixKey,
@@ -904,6 +1155,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             paymentReceiptData: paymentInfo.receiptData,
             note: paymentInfo.note,
           },
+          payment: {
+            amountPaid: paymentInfo.amount,
+            date: paymentInfo.date,
+            method: paymentInfo.method,
+            transactionId: 'REIMB-' + Date.now().toString(36).toUpperCase(),
+            receiptUrl: paymentInfo.receiptUrl,
+            receiptData: paymentInfo.receiptData,
+          },
+          advanceReceiptUrl: paymentInfo.receiptUrl,
+          advanceReceiptData: paymentInfo.receiptData,
           accountability: req.accountability
             ? { ...req.accountability, reimbursementStatus: 'aprovado' }
             : undefined,
@@ -914,9 +1175,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (ok) {
       addNotification(
         'Reembolso Pago',
-        `O reembolso de R$ ${paymentInfo.amount.toFixed(2)} da sua solicitação ${req.code} foi efetuado. Comprovante disponível.`,
+        `O reembolso de R$ ${paymentInfo.amount.toFixed(2)} da sua solicitação ${req.code} foi quitado com sucesso. O comprovante de pagamento bancário já está disponível no sistema.`,
         { recipientUid: req.operatorId }
       );
+
+      const targetUser = users.find((u) => u.id === req.operatorId);
+      if (targetUser?.email) {
+        void enviarEmailFirestore({
+          to: targetUser.email,
+          subject: `[AMETA] Reembolso Quitado - ${req.code}`,
+          html: `<p>Olá <strong>${targetUser.name}</strong>,</p><p>O seu reembolso de <strong>R$ ${paymentInfo.amount.toFixed(2)}</strong> (solicitação <strong>${req.code}</strong>) foi pago com sucesso via ${paymentInfo.method}.</p><p>O comprovante bancário foi anexado pelo financeiro e já pode ser visualizado na sua tela de Reembolsos.</p>`,
+        });
+      }
     }
     return ok;
   };
@@ -934,9 +1204,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ? approvedAmount
         : undefined;
 
-    const nextStatus: RequestStatus = isAmeta ? 'Aguardando comprovante' : 'Em análise financeira';
+    const nextStatus: RequestStatus = isAmeta ? 'Aguardando pagamento' : 'Em análise financeira';
     const actionTitle = isAmeta
-      ? 'Solicitação Aprovada pelo Coordenador (Sem NF - Direto para Comprovantes)'
+      ? 'Solicitação Aprovada pelo Coordenador (Sem NF - Aguardando Pagamento)'
       : 'Solicitação Aprovada pelo Coordenador / Financeiro';
 
     const amountNote = validAmount
@@ -955,7 +1225,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification(
       'Solicitação Aprovada',
       isAmeta
-        ? `Sua solicitação ${req.code} foi aprovada sem necessidade de Nota Fiscal e liberada para anexar comprovantes.`
+        ? `Sua solicitação ${req.code} foi aprovada sem necessidade de NF e enviada para pagamento pelo financeiro.`
         : validAmount
         ? `Sua solicitação ${req.code} foi aprovada com valor de R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`
         : `Sua solicitação ${req.code} foi aprovada.`,
@@ -1069,17 +1339,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
+    const isAmeta = req.requesterRole === 'vistoria_ameta';
+    const statusAfter: RequestStatus = isAmeta ? 'Aguardando comprovante' : 'Pago';
+
+    const patch: Partial<AdvanceRequest> = {
+      payment: paymentData,
+      advanceReceiptUrl: paymentData.receiptUrl,
+      advanceReceiptData: paymentData.receiptData,
+      advancePaidDate: paymentData.date,
+    };
+
     const ok = await persistRequest(
-      withHistory(req, 'Pagamento Registrado', {
-        comment: `Valor de R$ ${paymentData.amountPaid.toFixed(2)} pago via ${paymentData.method}.`,
-        statusAfter: 'Pago',
-        patch: { payment: paymentData },
+      withHistory(req, isAmeta ? 'Pagamento de Adiantamento Efetuado (AMETA)' : 'Pagamento Registrado', {
+        comment: `Valor de R$ ${paymentData.amountPaid.toFixed(2)} pago via ${paymentData.method}. Comprovante de pagamento anexado pelo financeiro.`,
+        statusAfter,
+        patch,
       })
     );
     if (!ok) return false;
-    addNotification('Pagamento Efetuado', `Pagamento da sua solicitação ${req.code} registrado.`, {
-      recipientUid: req.operatorId,
-    });
+
+    addNotification(
+      'Pagamento Efetuado',
+      isAmeta
+        ? `O adiantamento de R$ ${paymentData.amountPaid.toFixed(2)} da sua solicitação ${req.code} foi pago via PIX. Comprovante disponível para consulta.`
+        : `Pagamento da sua solicitação ${req.code} registrado com sucesso.`,
+      { recipientUid: req.operatorId }
+    );
+
+    const targetUser = users.find(u => u.id === req.operatorId);
+    if (targetUser?.email) {
+      void enviarEmailFirestore({
+        to: targetUser.email,
+        subject: `[AMETA] Pagamento Realizado - ${req.code}`,
+        html: `<p>Olá <strong>${targetUser.name}</strong>,</p><p>O pagamento de <strong>R$ ${paymentData.amountPaid.toFixed(2)}</strong> referente à solicitação <strong>${req.code}</strong> foi efetuado via ${paymentData.method}.</p><p>O comprovante de pagamento já está disponível no sistema.</p>`,
+      });
+    }
+
     return true;
   };
 
@@ -1842,6 +2137,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         finalizeActivity,
         setDiscount,
         undoDiscount,
+        rollbackRequest,
+        compensarSaldoAmeta,
+        createReimbursement,
         addUser,
         updateUser,
         toggleUserStatus,

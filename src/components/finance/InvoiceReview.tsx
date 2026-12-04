@@ -2,13 +2,15 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
-import { FileCheck, CheckCircle2, XCircle, Eye, Search, X } from 'lucide-react';
+import { RollbackModal } from '../RollbackModal';
+import { FileCheck, CheckCircle2, XCircle, Eye, Search, X, RotateCcw } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 
 export const InvoiceReview: React.FC = () => {
   const { requests, reviewInvoice } = useApp();
 
   const [activeReq, setActiveReq] = useState<AdvanceRequest | null>(null);
+  const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
   const [reviewComment, setReviewComment] = useState('');
   const [isApproving, setIsApproving] = useState(true);
   const [viewingDoc, setViewingDoc] = useState<{
@@ -307,6 +309,14 @@ export const InvoiceReview: React.FC = () => {
                       <XCircle className="w-4 h-4" /> Devolver / Corrigir
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setRollbackReq(req)}
+                    className="w-full py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1 border border-amber-200"
+                    title="Voltar para a etapa anterior"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" /> Voltar Etapa
+                  </button>
                 </div>
               </div>
             );

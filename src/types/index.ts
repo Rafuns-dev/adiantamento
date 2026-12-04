@@ -245,6 +245,21 @@ export interface AdvanceRequest {
     porNome: string;
     observacao?: string;
   };
+  saldoRestante?: number;
+  saldoCompensadoEm?: {
+    requestId: string;
+    data: string;
+  };
+  reimbursementItems?: Array<{
+    id: string;
+    categoria: ExpenseCategory;
+    data: string;
+    valor: number;
+    descricao: string;
+    arquivoPath: string;
+    arquivoNome?: string;
+    arquivoData?: string;
+  }>;
   history: AuditLogEntry[];
 }
 

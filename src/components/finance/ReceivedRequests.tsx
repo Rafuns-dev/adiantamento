@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
+import { RollbackModal } from '../RollbackModal';
 import { prepareUploadFile } from '../../utils/fileHelpers';
 import {
   FileText,
@@ -20,6 +21,7 @@ import {
   DollarSign,
   KeyRound,
   Receipt,
+  RotateCcw,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 
@@ -52,6 +54,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
 
   const [detailReq, setDetailReq] = useState<AdvanceRequest | null>(null);
   const [activeModalReq, setActiveModalReq] = useState<AdvanceRequest | null>(null);
+  const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
   const [modalAction, setModalAction] = useState<'approve' | 'reject' | 'return' | 'authorize' | null>(null);
   const [commentInput, setCommentInput] = useState('');
   const [approvedAmountInput, setApprovedAmountInput] = useState('');
@@ -342,6 +345,17 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                               <FileCheck className="w-3.5 h-3.5" /> Autorizar NF
                             </button>
                           )}
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setRollbackReq(req);
+                          }}
+                          className="px-3 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1 border border-amber-200"
+                          title="Voltar para a etapa anterior"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" /> Voltar etapa
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -718,6 +732,13 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       <FileCheck className="w-4 h-4" /> Autorizar NF
                     </button>
                   )}
+
+                <button
+                  onClick={() => setRollbackReq(detailReq)}
+                  className="px-4 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold transition-colors inline-flex items-center gap-1.5 border border-amber-200"
+                >
+                  <RotateCcw className="w-4 h-4" /> Voltar Etapa
+                </button>
               </div>
             </div>
           </div>
@@ -950,6 +971,11 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
           details={viewingDoc.details}
           onClose={() => setViewingDoc(null)}
         />
+      )}
+
+      {/* Modal de Reversão de Etapa */}
+      {rollbackReq && (
+        <RollbackModal request={rollbackReq} onClose={() => setRollbackReq(null)} />
       )}
     </div>
   );

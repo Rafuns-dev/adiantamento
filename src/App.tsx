@@ -31,6 +31,7 @@ import { NotaTeamDashboard } from './components/teams/NotaTeamDashboard';
 import { NotaFiscaisArea } from './components/teams/NotaFiscaisArea';
 import { AmetaTeamDashboard } from './components/teams/AmetaTeamDashboard';
 import { ComprovantesArea } from './components/teams/ComprovantesArea';
+import { ReimbursementsView } from './components/reimbursements/ReimbursementsView';
 
 function isPublicCadastroUrl(): boolean {
   if (typeof window === 'undefined') return false;
@@ -82,6 +83,7 @@ function MainContent() {
     // Hard isolation for Equipe de Vistoria – Notas
     if (currentUser.role === 'vistoria_nota') {
       if (currentTab === 'nota-fiscais') return <NotaFiscaisArea />;
+      if (currentTab === 'reembolsos' || currentTab === 'nota-reembolsos') return <ReimbursementsView />;
       return <NotaTeamDashboard setCurrentTab={setCurrentTab} />;
     }
 
@@ -90,6 +92,7 @@ function MainContent() {
       if (currentTab === 'ameta-comprovantes') return <ComprovantesArea />;
       if (currentTab === 'ameta-new-request') return <NewRequestModal setCurrentTab={setCurrentTab} />;
       if (currentTab === 'ameta-requests') return <MyRequests />;
+      if (currentTab === 'reembolsos' || currentTab === 'ameta-reembolsos') return <ReimbursementsView />;
       return <AmetaTeamDashboard setCurrentTab={setCurrentTab} />;
     }
 
@@ -118,6 +121,14 @@ function MainContent() {
         ) : (
           <ComprovantesArea />
         );
+
+      // Reembolsos
+      case 'reembolsos':
+      case 'op-reembolsos':
+      case 'ameta-reembolsos':
+      case 'nota-reembolsos':
+      case 'fin-reembolsos':
+        return <ReimbursementsView />;
 
       // Operator tabs
       case 'op-dashboard':

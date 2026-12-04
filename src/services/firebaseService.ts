@@ -429,6 +429,28 @@ export async function marcarNotificacaoLidaFirestore(id: string, uid: string): P
   }
 }
 
+export async function enviarEmailFirestore(params: {
+  to: string | string[];
+  subject: string;
+  html: string;
+}): Promise<void> {
+  const id = `mail-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  const path = `mail/${id}`;
+  try {
+    const toArray = Array.isArray(params.to) ? params.to : [params.to];
+    await setDoc(doc(db, 'mail', id), {
+      to: toArray,
+      message: {
+        subject: params.subject,
+        html: params.html,
+      },
+      criadoEm: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Falha ao enfileirar e-mail no Firestore (extensão Trigger Email):', err);
+  }
+}
+
 export interface SubscribeCallbacks {
   uid: string;
   role: User['role'];

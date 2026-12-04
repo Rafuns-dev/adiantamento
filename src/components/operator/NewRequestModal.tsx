@@ -238,22 +238,25 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setRequestType('reembolso')}
-              className={`py-3 px-4 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all ${
-                requestType === 'reembolso'
-                  ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm'
-                  : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
-              }`}
+              onClick={() => {
+                if (setCurrentTab) setCurrentTab('reembolsos');
+              }}
+              className="py-3 px-4 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs sm:text-sm font-bold flex items-center justify-center gap-2 transition-all shadow-xs"
             >
               <Receipt className="w-4 h-4" />
-              <span>Solicitação de Reembolso</span>
+              <span>Solicitar Reembolso (Aba Própria)</span>
             </button>
           </div>
-          {requestType === 'reembolso' && (
-            <p className="text-[11px] text-indigo-700 mt-2 font-medium bg-indigo-50 border border-indigo-100 rounded-lg p-2.5">
-              Utilize o <strong>Reembolso</strong> quando as despesas de viagem já foram realizadas e você precisa do ressarcimento financeiro via PIX.
-            </p>
-          )}
+          <p className="text-[11px] text-purple-800 mt-2 font-medium bg-purple-50 border border-purple-100 rounded-lg p-2.5 flex items-center justify-between">
+            <span>O sistema de <strong>Reembolso com anexos de comprovantes</strong> agora possui aba própria no menu lateral!</span>
+            <button
+              type="button"
+              onClick={() => setCurrentTab && setCurrentTab('reembolsos')}
+              className="ml-2 px-2.5 py-1 bg-purple-600 text-white rounded-lg text-xs font-bold hover:bg-purple-500 shrink-0"
+            >
+              Ir para Reembolso →
+            </button>
+          </p>
         </div>
 
         <div className="grid grid-cols-1 gap-6">

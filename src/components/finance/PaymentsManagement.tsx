@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
+import { TimelineModal } from '../TimelineModal';
+import { RollbackModal } from '../RollbackModal';
 import {
   DollarSign,
   Send,
@@ -15,17 +17,29 @@ import {
   Receipt,
   FileCheck,
   Eye,
-  CheckCheck
+  CheckCheck,
+  RotateCcw,
+  Clock,
+  Building2,
+  UserCheck,
 } from 'lucide-react';
 import { AdvanceRequest, PaymentData } from '../../types';
 import { prepareUploadFile } from '../../utils/fileHelpers';
 
+type PaymentTab =
+  | 'adiantamentos-externa'
+  | 'adiantamentos-ameta'
+  | 'reembolsos-externa'
+  | 'reembolsos-ameta'
+  | 'reembolsos-coord'
+  | 'pagos';
+
 export const PaymentsManagement: React.FC = () => {
-  const { requests, registerPayment, payReimbursement } = useApp();
+  const { requests, registerPayment, payReimbursement, currentUser } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'adiantamentos' | 'reembolsos' | 'pagos'>('adiantamentos');
+  const [activeTab, setActiveTab] = useState<PaymentTab>('adiantamentos-externa');
 
-  // Adiantamento state
+  // Adiantamento payment state
   const [activeReq, setActiveReq] = useState<AdvanceRequest | null>(null);
   const [amountPaid, setAmountPaid] = useState('');
   const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
@@ -33,9 +47,10 @@ export const PaymentsManagement: React.FC = () => {
   const [transactionId, setTransactionId] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
   const [receiptData, setReceiptData] = useState<string | undefined>(undefined);
+  const [uploadingReceipt, setUploadingReceipt] = useState(false);
   const [successMsg, setSuccessMsg] = useState(false);
 
-  // Reembolso state
+  // Reembolso payment state
   const [activeReimbReq, setActiveReimbReq] = useState<AdvanceRequest | null>(null);
   const [reimbAmount, setReimbAmount] = useState('');
   const [reimbDate, setReimbDate] = useState(new Date().toISOString().substring(0, 10));
@@ -43,47 +58,89 @@ export const PaymentsManagement: React.FC = () => {
   const [reimbReceiptUrl, setReimbReceiptUrl] = useState('');
   const [reimbReceiptData, setReimbReceiptData] = useState<string | undefined>(undefined);
   const [reimbNote, setReimbNote] = useState('');
-  const [readingReimbReceipt, setReadingReimbReceipt] = useState(false);
+  const [uploadingReimbReceipt, setUploadingReimbReceipt] = useState(false);
   const [successReimbMsg, setSuccessReimbMsg] = useState(false);
 
-  // Viewing document modal
+  // Modals
   const [viewingDoc, setViewingDoc] = useState<{
     title: string;
     fileName: string;
     fileData?: string;
     details?: Array<{ label: string; value: string }>;
   } | null>(null);
+  const [selectedTimelineReq, setSelectedTimelineReq] = useState<AdvanceRequest | null>(null);
+  const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
 
   const [nameFilter, setNameFilter] = useState('');
   const [selectedName, setSelectedName] = useState('todos');
 
-  // Requests awaiting advance payment (with approved NF)
-  const allPendingPayments = requests.filter(r => r.status === 'Aguardando pagamento');
-
-  // Requests awaiting reimbursement payment (Internal AMETA or reimbursement requests)
-  const allPendingReimbursements = requests.filter(
-    r => r.status === 'Aguardando aprovação de reembolso' || (r.reimbursement && r.reimbursement.status === 'pendente')
+  // Segmenting requests into 6 tabs
+  const adiantamentosExterna = requests.filter(
+    (r) =>
+      r.status === 'Aguardando pagamento' &&
+      r.requesterRole !== 'vistoria_ameta' &&
+      r.requestType !== 'reembolso'
   );
 
-  // All paid requests (historical)
-  const allPaidRequests = requests.filter(r => r.payment !== undefined);
+  const adiantamentosAmeta = requests.filter(
+    (r) =>
+      r.status === 'Aguardando pagamento' &&
+      r.requesterRole === 'vistoria_ameta' &&
+      r.requestType !== 'reembolso'
+  );
 
-  let currentList = allPendingPayments;
-  if (activeTab === 'reembolsos') currentList = allPendingReimbursements;
-  if (activeTab === 'pagos') currentList = allPaidRequests;
+  const reembolsosExterna = requests.filter(
+    (r) =>
+      (r.status === 'Aguardando aprovação de reembolso' ||
+        (r.reimbursement && r.reimbursement.status === 'pendente') ||
+        (r.requestType === 'reembolso' && r.status === 'Aguardando pagamento')) &&
+      r.requesterRole !== 'vistoria_ameta' &&
+      r.requesterRole !== 'admin'
+  );
 
-  const uniqueNames = Array.from(new Set(currentList.map(r => r.operatorName))).sort((a, b) =>
+  const reembolsosAmeta = requests.filter(
+    (r) =>
+      (r.status === 'Aguardando aprovação de reembolso' ||
+        (r.reimbursement && r.reimbursement.status === 'pendente') ||
+        (r.requestType === 'reembolso' && r.status === 'Aguardando pagamento')) &&
+      r.requesterRole === 'vistoria_ameta'
+  );
+
+  const reembolsosCoord = requests.filter(
+    (r) =>
+      (r.status === 'Aguardando aprovação de reembolso' ||
+        (r.reimbursement && r.reimbursement.status === 'pendente') ||
+        (r.requestType === 'reembolso' && r.status === 'Aguardando pagamento')) &&
+      (r.requesterRole === 'admin' || r.requesterRole === 'financeiro')
+  );
+
+  const allPaidRequests = requests.filter(
+    (r) =>
+      r.payment !== undefined ||
+      (r.reimbursement && r.reimbursement.status === 'pago') ||
+      r.status === 'Pago'
+  );
+
+  let currentList = adiantamentosExterna;
+  if (activeTab === 'adiantamentos-ameta') currentList = adiantamentosAmeta;
+  else if (activeTab === 'reembolsos-externa') currentList = reembolsosExterna;
+  else if (activeTab === 'reembolsos-ameta') currentList = reembolsosAmeta;
+  else if (activeTab === 'reembolsos-coord') currentList = reembolsosCoord;
+  else if (activeTab === 'pagos') currentList = allPaidRequests;
+
+  const uniqueNames = Array.from(new Set(currentList.map((r) => r.operatorName))).sort((a, b) =>
     a.localeCompare(b, 'pt-BR')
   );
 
-  const filteredList = currentList.filter(r => {
+  const filteredList = currentList.filter((r) => {
     const matchesSearch =
-      !nameFilter.trim() || r.operatorName.toLowerCase().includes(nameFilter.trim().toLowerCase());
+      !nameFilter.trim() ||
+      r.operatorName.toLowerCase().includes(nameFilter.trim().toLowerCase()) ||
+      r.code.toLowerCase().includes(nameFilter.trim().toLowerCase()) ||
+      r.destination.toLowerCase().includes(nameFilter.trim().toLowerCase());
     const matchesSelect = selectedName === 'todos' || r.operatorName === selectedName;
     return matchesSearch && matchesSelect;
   });
-
-  const totalPaidFiltered = allPaidRequests.reduce((acc, r) => acc + (r.payment?.amountPaid || 0), 0);
 
   const handleOpenPayment = (req: AdvanceRequest) => {
     setActiveReq(req);
@@ -92,28 +149,39 @@ export const PaymentsManagement: React.FC = () => {
     setAmountPaid(defaultAmount > 0 ? String(defaultAmount) : '');
     setMethod(req.invoice?.paymentPreference === 'Depósito' ? 'Transferência Bancária' : 'PIX');
     setTransactionId('PIX' + Math.floor(Math.random() * 1000000000));
-    setReceiptUrl('comprovante_banco.pdf');
+    setReceiptUrl('');
     setReceiptData(undefined);
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const prepared = await prepareUploadFile(file, 1280, 0.75);
-    setReceiptUrl(prepared.file.name || file.name);
-    setReceiptData(prepared.dataUrl);
+    setUploadingReceipt(true);
+    try {
+      const prepared = await prepareUploadFile(file, 1280, 0.75);
+      setReceiptUrl(prepared.file.name || file.name);
+      setReceiptData(prepared.dataUrl);
+    } catch {
+      alert('Erro ao carregar o arquivo. Tente outro formato.');
+    } finally {
+      setUploadingReceipt(false);
+    }
   };
 
   const handlePaymentSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeReq) return;
+    if (!receiptUrl && !receiptData) {
+      alert('É OBRIGATÓRIO anexar o comprovante de pagamento bancário para o colaborador visualizar.');
+      return;
+    }
     const ok = await registerPayment(activeReq.id, {
       amountPaid: parseFloat(amountPaid),
       date,
       method,
       transactionId,
       receiptUrl,
-      receiptData
+      receiptData,
     });
     if (!ok) return;
     setSuccessMsg(true);
@@ -125,13 +193,28 @@ export const PaymentsManagement: React.FC = () => {
 
   const handleOpenReimbursement = (req: AdvanceRequest) => {
     setActiveReimbReq(req);
-    const defaultAmount = req.reimbursement?.amount || 0;
+    const defaultAmount = req.reimbursement?.amount || req.amountRequested || 0;
     setReimbAmount(defaultAmount > 0 ? String(defaultAmount) : '');
     setReimbDate(new Date().toISOString().substring(0, 10));
     setReimbMethod('PIX');
     setReimbReceiptUrl('');
     setReimbReceiptData(undefined);
     setReimbNote('');
+  };
+
+  const handleReimbFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingReimbReceipt(true);
+    try {
+      const prepared = await prepareUploadFile(file, 1280, 0.75);
+      setReimbReceiptUrl(prepared.file.name || file.name);
+      setReimbReceiptData(prepared.dataUrl);
+    } catch {
+      alert('Erro ao carregar o comprovante do reembolso.');
+    } finally {
+      setUploadingReimbReceipt(false);
+    }
   };
 
   const handleReimbursementSubmit = async (e: React.FormEvent) => {
@@ -142,13 +225,17 @@ export const PaymentsManagement: React.FC = () => {
       alert('Informe o valor do reembolso.');
       return;
     }
+    if (!reimbReceiptUrl && !reimbReceiptData) {
+      alert('É OBRIGATÓRIO anexar o comprovante de pagamento bancário do reembolso.');
+      return;
+    }
     const ok = await payReimbursement(activeReimbReq.id, {
       amount: parsedAmount,
       date: reimbDate,
       method: reimbMethod,
       receiptUrl: reimbReceiptUrl,
       receiptData: reimbReceiptData,
-      note: reimbNote
+      note: reimbNote,
     });
     if (!ok) return;
     setSuccessReimbMsg(true);
@@ -160,6 +247,7 @@ export const PaymentsManagement: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {/* Top Header */}
       <div className="bg-white rounded-2xl p-4 sm:p-6 border border-slate-200 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 flex items-center gap-2">
@@ -167,7 +255,7 @@ export const PaymentsManagement: React.FC = () => {
             <span>Gestão Financeira de Pagamentos</span>
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            Pague adiantamentos autorizados, gerencie reembolsos e consulte o histórico de pagamentos efetuados.
+            Pague adiantamentos autorizados e reembolsos por equipe, com anexação obrigatória de comprovante.
           </p>
         </div>
 
@@ -178,9 +266,9 @@ export const PaymentsManagement: React.FC = () => {
             </span>
             <input
               type="text"
-              placeholder="Filtrar por nome..."
+              placeholder="Filtrar por nome, código..."
               value={nameFilter}
-              onChange={e => setNameFilter(e.target.value)}
+              onChange={(e) => setNameFilter(e.target.value)}
               className="pl-9 pr-8 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500 w-full"
             />
             {nameFilter && (
@@ -188,7 +276,6 @@ export const PaymentsManagement: React.FC = () => {
                 type="button"
                 onClick={() => setNameFilter('')}
                 className="absolute inset-y-0 right-0 pr-2.5 flex items-center text-slate-400 hover:text-slate-600"
-                title="Limpar filtro"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -197,11 +284,11 @@ export const PaymentsManagement: React.FC = () => {
 
           <select
             value={selectedName}
-            onChange={e => setSelectedName(e.target.value)}
+            onChange={(e) => setSelectedName(e.target.value)}
             className="w-full sm:w-auto bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-xs font-medium text-slate-700 focus:outline-none focus:ring-2 focus:ring-teal-500"
           >
             <option value="todos">Todos os nomes</option>
-            {uniqueNames.map(name => (
+            {uniqueNames.map((name) => (
               <option key={name} value={name}>
                 {name}
               </option>
@@ -210,65 +297,156 @@ export const PaymentsManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Tabs navigation */}
+      {/* 6 Tabs Navigation */}
       <div className="flex items-center gap-2 border-b border-slate-200 pb-2 overflow-x-auto">
+        {/* Tab 1: Adiantamentos Externa */}
         <button
           onClick={() => {
-            setActiveTab('adiantamentos');
+            setActiveTab('adiantamentos-externa');
             setNameFilter('');
             setSelectedName('todos');
           }}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
-            activeTab === 'adiantamentos'
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'adiantamentos-externa'
               ? 'bg-teal-600 text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
           }`}
         >
-          <DollarSign className="w-4 h-4" />
-          <span>Pagamentos de Adiantamento</span>
-          {allPendingPayments.length > 0 && (
+          <Building2 className="w-4 h-4" />
+          <span>Adiantamentos (Externa)</span>
+          {adiantamentosExterna.length > 0 && (
             <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                activeTab === 'adiantamentos' ? 'bg-teal-800 text-white' : 'bg-teal-100 text-teal-800'
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'adiantamentos-externa'
+                  ? 'bg-teal-800 text-white'
+                  : 'bg-teal-100 text-teal-800'
               }`}
             >
-              {allPendingPayments.length}
+              {adiantamentosExterna.length}
             </span>
           )}
         </button>
 
+        {/* Tab 2: Adiantamentos AMETA */}
         <button
           onClick={() => {
-            setActiveTab('reembolsos');
+            setActiveTab('adiantamentos-ameta');
             setNameFilter('');
             setSelectedName('todos');
           }}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
-            activeTab === 'reembolsos'
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'adiantamentos-ameta'
+              ? 'bg-emerald-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <DollarSign className="w-4 h-4" />
+          <span>Adiantamentos (AMETA)</span>
+          {adiantamentosAmeta.length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'adiantamentos-ameta'
+                  ? 'bg-emerald-800 text-white'
+                  : 'bg-emerald-100 text-emerald-800'
+              }`}
+            >
+              {adiantamentosAmeta.length}
+            </span>
+          )}
+        </button>
+
+        {/* Tab 3: Reembolsos Externa */}
+        <button
+          onClick={() => {
+            setActiveTab('reembolsos-externa');
+            setNameFilter('');
+            setSelectedName('todos');
+          }}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'reembolsos-externa'
               ? 'bg-purple-600 text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
           }`}
         >
           <ArrowRightLeft className="w-4 h-4" />
-          <span>Reembolsos Pendentes</span>
-          {allPendingReimbursements.length > 0 && (
+          <span>Reembolsos (Externa)</span>
+          {reembolsosExterna.length > 0 && (
             <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
-                activeTab === 'reembolsos' ? 'bg-purple-800 text-white' : 'bg-purple-100 text-purple-800'
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'reembolsos-externa'
+                  ? 'bg-purple-800 text-white'
+                  : 'bg-purple-100 text-purple-800'
               }`}
             >
-              {allPendingReimbursements.length}
+              {reembolsosExterna.length}
             </span>
           )}
         </button>
 
+        {/* Tab 4: Reembolsos AMETA */}
+        <button
+          onClick={() => {
+            setActiveTab('reembolsos-ameta');
+            setNameFilter('');
+            setSelectedName('todos');
+          }}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'reembolsos-ameta'
+              ? 'bg-indigo-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <ArrowRightLeft className="w-4 h-4" />
+          <span>Reembolsos (AMETA)</span>
+          {reembolsosAmeta.length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'reembolsos-ameta'
+                  ? 'bg-indigo-800 text-white'
+                  : 'bg-indigo-100 text-indigo-800'
+              }`}
+            >
+              {reembolsosAmeta.length}
+            </span>
+          )}
+        </button>
+
+        {/* Tab 5: Reembolsos Coordenação */}
+        <button
+          onClick={() => {
+            setActiveTab('reembolsos-coord');
+            setNameFilter('');
+            setSelectedName('todos');
+          }}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
+            activeTab === 'reembolsos-coord'
+              ? 'bg-amber-600 text-white shadow-xs'
+              : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
+          }`}
+        >
+          <UserCheck className="w-4 h-4" />
+          <span>Reembolsos (Coordenação)</span>
+          {reembolsosCoord.length > 0 && (
+            <span
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
+                activeTab === 'reembolsos-coord'
+                  ? 'bg-amber-800 text-white'
+                  : 'bg-amber-100 text-amber-800'
+              }`}
+            >
+              {reembolsosCoord.length}
+            </span>
+          )}
+        </button>
+
+        {/* Tab 6: Pagos / Histórico */}
         <button
           onClick={() => {
             setActiveTab('pagos');
             setNameFilter('');
             setSelectedName('todos');
           }}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-2 shrink-0 ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 shrink-0 ${
             activeTab === 'pagos'
               ? 'bg-slate-900 text-white shadow-xs'
               : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
@@ -278,7 +456,7 @@ export const PaymentsManagement: React.FC = () => {
           <span>Pagos (Histórico)</span>
           {allPaidRequests.length > 0 && (
             <span
-              className={`px-2 py-0.5 rounded-full text-[10px] font-black ${
+              className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${
                 activeTab === 'pagos' ? 'bg-teal-700 text-white' : 'bg-slate-100 text-slate-800'
               }`}
             >
@@ -289,97 +467,160 @@ export const PaymentsManagement: React.FC = () => {
       </div>
 
       {successMsg && (
-        <div className="bg-teal-50 border border-teal-200 text-teal-800 p-4 rounded-2xl flex items-center gap-3">
+        <div className="bg-teal-50 border border-teal-200 text-teal-800 p-4 rounded-2xl flex items-center gap-3 text-xs font-semibold">
           <CheckCircle2 className="w-5 h-5 text-teal-600 shrink-0" />
-          <span className="text-sm font-semibold">Pagamento de adiantamento registrado com sucesso!</span>
+          <span>Pagamento registrado com comprovante anexado com sucesso!</span>
         </div>
       )}
 
       {successReimbMsg && (
-        <div className="bg-purple-50 border border-purple-200 text-purple-900 p-4 rounded-2xl flex items-center gap-3">
+        <div className="bg-purple-50 border border-purple-200 text-purple-900 p-4 rounded-2xl flex items-center gap-3 text-xs font-semibold">
           <CheckCircle2 className="w-5 h-5 text-purple-600 shrink-0" />
-          <span className="text-sm font-semibold">Reembolso registrado e quitado com sucesso! Solicitação finalizada.</span>
+          <span>Reembolso quitado com comprovante anexado com sucesso!</span>
         </div>
       )}
 
-      {/* Content depending on activeTab */}
-      {activeTab === 'adiantamentos' ? (
+      {/* Main Content Area */}
+      {activeTab === 'adiantamentos-externa' || activeTab === 'adiantamentos-ameta' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {filteredList.length === 0 ? (
             <div className="col-span-2 bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500 text-xs">
-              Nenhuma solicitação aguardando pagamento de adiantamento no momento.
+              Nenhuma solicitação aguardando pagamento nesta categoria.
             </div>
           ) : (
-            filteredList.map(req => (
-              <div key={req.id} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="font-extrabold text-slate-900 text-base">{req.code}</span>
-                    <StatusBadge status={req.status} />
-                  </div>
-                  <p className="text-xs font-semibold text-slate-800 mb-1">Operador: {req.operatorName}</p>
-                  <p className="text-xs text-slate-500 mb-4">{req.destination}</p>
+            filteredList.map((req) => {
+              const isAmeta = req.requesterRole === 'vistoria_ameta';
+              const pix = req.pixKey || req.invoice?.paymentDetails || 'Não informada';
+              const val = req.amountRequested > 0 ? req.amountRequested : req.invoice?.amount || 0;
 
-                  <div className="bg-slate-50 rounded-xl p-4 space-y-2 border border-slate-200 text-xs">
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">NF Aprovada nº:</span>
-                      <span className="font-bold">{req.invoice?.number}</span>
+              return (
+                <div
+                  key={req.id}
+                  className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col justify-between space-y-4"
+                >
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <span className="font-extrabold text-slate-900 text-base">{req.code}</span>
+                      <StatusBadge status={req.status} />
                     </div>
-                    <div className="flex justify-between">
-                      <span className="text-slate-500">CNPJ Favorecido:</span>
-                      <span className="font-mono">{req.invoice?.cnpj}</span>
-                    </div>
-                    <div className="flex justify-between pt-2 border-t border-slate-200">
-                      <span className="text-slate-500 font-semibold">Valor a Pagar:</span>
-                      <span className="font-extrabold text-teal-600 text-base">
-                        {(req.amountRequested > 0 ? req.amountRequested : req.invoice?.amount || 0) > 0
-                          ? `R$ ${(req.amountRequested > 0 ? req.amountRequested : req.invoice?.amount || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-                          : 'A definir'}
-                      </span>
-                    </div>
-                    {req.invoice?.paymentPreference && (
-                      <div className="pt-2 border-t border-slate-200 space-y-1">
-                        <div className="flex justify-between">
-                          <span className="text-slate-500">Recebimento Solicitado:</span>
-                          <span className="font-bold text-slate-900">{req.invoice.paymentPreference}</span>
-                        </div>
-                        {req.invoice.paymentDetails && (
-                          <div className="bg-white border border-slate-200 rounded-lg p-2 text-[11px] text-slate-700 whitespace-pre-line">
-                            <span className="font-semibold text-slate-500 block mb-0.5">
-                              {req.invoice.paymentPreference === 'PIX' ? 'Dados / Chave PIX:' : 'Dados Bancários:'}
+                    <p className="text-xs font-semibold text-slate-800 mb-1">
+                      Favorecido: <strong>{req.operatorName}</strong>{' '}
+                      {isAmeta && (
+                        <span className="text-teal-700 bg-teal-50 px-2 py-0.5 rounded text-[10px] font-bold border border-teal-200">
+                          Vistoriador AMETA
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-xs text-slate-500 mb-4">
+                      {req.destination} {req.project ? `• ${req.project}` : ''}
+                    </p>
+
+                    <div className="bg-slate-50 rounded-xl p-4 space-y-2 border border-slate-200 text-xs">
+                      {isAmeta ? (
+                        <>
+                          <div className="flex justify-between items-center">
+                            <span className="text-slate-600 font-semibold">Valor Aprovado:</span>
+                            <span className="font-black text-emerald-700 text-base">
+                              R$ {val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </span>
-                            {req.invoice.paymentDetails}
                           </div>
-                        )}
-                      </div>
-                    )}
+                          <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+                            <span className="text-slate-600 font-semibold flex items-center gap-1">
+                              <KeyRound className="w-3.5 h-3.5 text-emerald-600" />
+                              Chave PIX:
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-mono font-bold text-slate-900 select-all">{pix}</span>
+                              {pix !== 'Não informada' && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(pix);
+                                    alert('Chave PIX copiada!');
+                                  }}
+                                  className="px-2 py-0.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded text-[10px] font-bold"
+                                >
+                                  Copiar
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          {req.activities && (
+                            <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-600 line-clamp-2">
+                              <strong>Atividades:</strong> {req.activities}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">NF Aprovada nº:</span>
+                            <span className="font-bold">{req.invoice?.number || 'Pendente'}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-slate-500">CNPJ Favorecido:</span>
+                            <span className="font-mono">{req.invoice?.cnpj || '-'}</span>
+                          </div>
+                          <div className="flex justify-between pt-2 border-t border-slate-200">
+                            <span className="text-slate-500 font-semibold">Valor a Pagar:</span>
+                            <span className="font-extrabold text-teal-600 text-base">
+                              R$ {val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            </span>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <button
+                      onClick={() => handleOpenPayment(req)}
+                      className="w-full py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-colors"
+                    >
+                      <DollarSign className="w-4 h-4" /> Registrar Pagamento com Comprovante
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTimelineReq(req)}
+                        className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1"
+                      >
+                        <Clock className="w-3.5 h-3.5" /> Histórico
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRollbackReq(req)}
+                        className="py-1.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-amber-200"
+                        title="Voltar etapa do chamado"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Voltar Etapa
+                      </button>
+                    </div>
                   </div>
                 </div>
-
-                <button
-                  onClick={() => handleOpenPayment(req)}
-                  className="w-full py-2.5 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-colors"
-                >
-                  <DollarSign className="w-4 h-4" /> Registrar Pagamento de Adiantamento
-                </button>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
-      ) : activeTab === 'reembolsos' ? (
-        /* Reembolsos tab */
+      ) : activeTab === 'reembolsos-externa' ||
+        activeTab === 'reembolsos-ameta' ||
+        activeTab === 'reembolsos-coord' ? (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {filteredList.length === 0 ? (
             <div className="col-span-2 bg-white rounded-2xl border border-slate-200 p-12 text-center text-slate-500 text-xs">
-              Nenhum reembolso pendente de pagamento no momento.
+              Nenhum reembolso pendente de pagamento nesta categoria.
             </div>
           ) : (
-            filteredList.map(req => {
-              const reimb = req.reimbursement;
-              const reimbVal = reimb?.amount || 0;
-              const pix = reimb?.pixKey || req.pixKey || 'Não informada';
+            filteredList.map((req) => {
+              const reimbVal = req.reimbursement?.amount || req.amountRequested || 0;
+              const pix = req.reimbursement?.pixKey || req.pixKey || 'Não informada';
+
               return (
-                <div key={req.id} className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col justify-between space-y-4">
+                <div
+                  key={req.id}
+                  className="bg-white rounded-2xl border border-slate-200 shadow-xs p-6 flex flex-col justify-between space-y-4"
+                >
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <span className="font-extrabold text-slate-900 text-base">{req.code}</span>
@@ -388,9 +629,9 @@ export const PaymentsManagement: React.FC = () => {
                       </span>
                     </div>
                     <p className="text-xs font-semibold text-slate-800 mb-1">
-                      Favorecido: <strong>{req.operatorName}</strong> {req.requesterRole === 'vistoria_ameta' && '(Vistoriador AMETA)'}
+                      Favorecido: <strong>{req.operatorName}</strong> ({req.requesterRole})
                     </p>
-                    <p className="text-xs text-slate-500 mb-3">{req.destination} {req.project ? `• ${req.project}` : ''}</p>
+                    <p className="text-xs text-slate-500 mb-3">{req.destination}</p>
 
                     <div className="bg-purple-50/70 rounded-xl p-4 space-y-2 border border-purple-200 text-xs">
                       <div className="flex justify-between items-center">
@@ -420,33 +661,85 @@ export const PaymentsManagement: React.FC = () => {
                           )}
                         </div>
                       </div>
-                      {reimb?.note && (
+                      {(req.activities || req.purpose) && (
                         <div className="pt-2 border-t border-purple-200/60 text-[11px] text-purple-950">
-                          <strong>Observações da Baixa:</strong> {reimb.note}
+                          <strong>Justificativa / Atividades:</strong> {req.activities || req.purpose}
+                        </div>
+                      )}
+                      {(req.reimbursementItems?.length || 0) > 0 && (
+                        <div className="pt-2 border-t border-purple-200/60 flex items-center justify-between">
+                          <span className="text-[11px] text-purple-950 font-semibold">
+                            {req.reimbursementItems?.length} comprovante(s) anexado(s)
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const firstItem = req.reimbursementItems![0];
+                              setViewingDoc({
+                                title: `Comprovante de Despesa (${firstItem.categoria}) - ${req.code}`,
+                                fileName: firstItem.arquivoNome || firstItem.arquivoPath,
+                                fileData: firstItem.arquivoData,
+                                details: [
+                                  { label: 'Favorecido', value: req.operatorName },
+                                  { label: 'Categoria', value: firstItem.categoria },
+                                  { label: 'Valor', value: `R$ ${firstItem.valor.toFixed(2)}` },
+                                  { label: 'Descrição', value: firstItem.descricao },
+                                ],
+                              });
+                            }}
+                            className="px-2.5 py-1 bg-purple-700 hover:bg-purple-600 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shadow-2xs"
+                          >
+                            <Eye className="w-3.5 h-3.5" /> Ver Comprovantes ({req.reimbursementItems?.length})
+                          </button>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => handleOpenReimbursement(req)}
-                    className="w-full py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-colors"
-                  >
-                    <ArrowRightLeft className="w-4 h-4" /> Registrar Pagamento de Reembolso
-                  </button>
+                  <div className="space-y-2 pt-2 border-t border-slate-100">
+                    <button
+                      onClick={() => handleOpenReimbursement(req)}
+                      className="w-full py-2.5 bg-purple-600 hover:bg-purple-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 shadow-md transition-colors"
+                    >
+                      <ArrowRightLeft className="w-4 h-4" /> Quitar Reembolso com Comprovante
+                    </button>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTimelineReq(req)}
+                        className="flex-1 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1"
+                      >
+                        <Clock className="w-3.5 h-3.5" /> Histórico
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRollbackReq(req)}
+                        className="py-1.5 px-3 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1 border border-amber-200"
+                        title="Voltar etapa do chamado"
+                      >
+                        <RotateCcw className="w-3 h-3" /> Voltar Etapa
+                      </button>
+                    </div>
+                  </div>
                 </div>
               );
             })
           )}
         </div>
       ) : (
-        /* Pagos tab */
+        /* Tab 6: Pagos / Histórico */
         <div className="space-y-4">
           <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
             <div>
-              <span className="text-slate-400 block uppercase tracking-wider text-[10px] font-bold">Total Pago (Filtro Atual)</span>
+              <span className="text-slate-400 block uppercase tracking-wider text-[10px] font-bold">
+                Total Pago (Filtro Atual)
+              </span>
               <span className="text-xl font-black text-teal-400">
-                R$ {filteredList.reduce((acc, r) => acc + (r.payment?.amountPaid || 0), 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                R${' '}
+                {filteredList
+                  .reduce((acc, r) => acc + (r.payment?.amountPaid || r.reimbursement?.amount || r.amountRequested || 0), 0)
+                  .toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
               </span>
             </div>
             <div className="text-slate-400 text-right">
@@ -460,11 +753,11 @@ export const PaymentsManagement: React.FC = () => {
                 <thead>
                   <tr className="bg-slate-50 text-slate-500 uppercase text-[10px] font-bold tracking-wider border-b border-slate-200">
                     <th className="py-3.5 px-6">Código / Solicitante</th>
-                    <th className="py-3.5 px-6">Destino</th>
+                    <th className="py-3.5 px-6">Destino / Tipo</th>
                     <th className="py-3.5 px-6">Valor Pago</th>
                     <th className="py-3.5 px-6">Data / Forma</th>
-                    <th className="py-3.5 px-6">ID Transação</th>
-                    <th className="py-3.5 px-6 text-right">Comprovante</th>
+                    <th className="py-3.5 px-6">Comprovante Bancário</th>
+                    <th className="py-3.5 px-6 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -475,58 +768,84 @@ export const PaymentsManagement: React.FC = () => {
                       </td>
                     </tr>
                   ) : (
-                    filteredList.map(req => {
+                    filteredList.map((req) => {
                       const pay = req.payment;
+                      const val = pay?.amountPaid || req.reimbursement?.amount || req.amountRequested || 0;
+                      const receipt = pay?.receiptUrl || req.advanceReceiptUrl || req.reimbursement?.paymentReceiptUrl;
+                      const receiptData = pay?.receiptData || req.advanceReceiptData || req.reimbursement?.paymentReceiptData;
+
                       return (
                         <tr key={req.id} className="hover:bg-slate-50/80 transition-colors">
                           <td className="py-4 px-6">
                             <span className="font-extrabold text-slate-900 block">{req.code}</span>
                             <span className="text-slate-600 font-semibold">{req.operatorName}</span>
-                            {req.project && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-50 text-indigo-700">
-                                {req.project}
+                            {req.requesterRole && (
+                              <span className="block text-[10px] text-slate-400 capitalize">
+                                {req.requesterRole.replace('_', ' ')}
                               </span>
                             )}
                           </td>
                           <td className="py-4 px-6 text-slate-700 font-medium">
-                            {req.destination}
+                            <span>{req.destination}</span>
+                            <span className="block text-[10px] font-bold text-teal-700">
+                              {req.requestType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}
+                            </span>
                           </td>
                           <td className="py-4 px-6">
                             <span className="font-black text-teal-700 text-sm">
-                              R$ {(pay?.amountPaid || req.amountRequested || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                              R$ {val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                             </span>
                           </td>
                           <td className="py-4 px-6 text-slate-600">
-                            <span className="font-bold block">{pay?.date ? new Date(pay.date).toLocaleDateString('pt-BR') : '-'}</span>
+                            <span className="font-bold block">
+                              {pay?.date ? new Date(pay.date).toLocaleDateString('pt-BR') : '-'}
+                            </span>
                             <span className="text-[11px] text-slate-500">{pay?.method || 'PIX'}</span>
                           </td>
-                          <td className="py-4 px-6 font-mono text-[11px] text-slate-600">
-                            {pay?.transactionId || '-'}
-                          </td>
-                          <td className="py-4 px-6 text-right">
-                            {pay?.receiptUrl ? (
+                          <td className="py-4 px-6">
+                            {receipt ? (
                               <button
                                 type="button"
                                 onClick={() =>
                                   setViewingDoc({
                                     title: `Comprovante de Pagamento - ${req.code}`,
-                                    fileName: pay.receiptUrl || 'comprovante.pdf',
-                                    fileData: pay.receiptData,
+                                    fileName: receipt,
+                                    fileData: receiptData,
                                     details: [
                                       { label: 'Favorecido', value: req.operatorName },
-                                      { label: 'Valor Pago', value: `R$ ${(pay.amountPaid || 0).toFixed(2)}` },
-                                      { label: 'Data', value: pay.date || '-' },
-                                      { label: 'Transação', value: pay.transactionId || '-' },
+                                      { label: 'Valor Pago', value: `R$ ${val.toFixed(2)}` },
+                                      { label: 'Data', value: pay?.date || 'Não informada' },
+                                      { label: 'Transação', value: pay?.transactionId || '-' },
                                     ],
                                   })
                                 }
-                                className="px-3 py-1.5 bg-teal-600 hover:bg-teal-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shadow-xs"
+                                className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 shadow-xs"
                               >
                                 <Eye className="w-3.5 h-3.5" /> Ver Comprovante
                               </button>
                             ) : (
                               <span className="text-slate-400 italic">Sem anexo</span>
                             )}
+                          </td>
+                          <td className="py-4 px-6 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedTimelineReq(req)}
+                                className="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-medium inline-flex items-center gap-1"
+                                title="Ver Histórico"
+                              >
+                                <Clock className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRollbackReq(req)}
+                                className="px-2.5 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 rounded-lg text-xs font-bold inline-flex items-center gap-1 border border-amber-200"
+                                title="Voltar etapa do chamado"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Voltar
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -539,72 +858,84 @@ export const PaymentsManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Modal Pagamento Adiantamento */}
+      {/* Modal Pagamento de Adiantamento */}
       {activeReq && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="font-extrabold text-slate-900 text-lg">Registrar Pagamento de Adiantamento</h3>
-                <p className="text-xs text-slate-500">{activeReq.code} • {activeReq.operatorName}</p>
+                <h3 className="font-extrabold text-slate-900 text-base">Registrar Pagamento</h3>
+                <p className="text-xs text-slate-500">
+                  {activeReq.code} • {activeReq.operatorName}
+                </p>
               </div>
-              <button onClick={() => setActiveReq(null)} className="text-slate-400 hover:text-slate-600 p-1">✕</button>
+              <button
+                onClick={() => setActiveReq(null)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            <form onSubmit={handlePaymentSubmit} className="space-y-4 text-xs">
-              {activeReq.invoice?.paymentPreference && (
-                <div className="bg-teal-50 border border-teal-200 rounded-xl p-3.5 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <span className="font-bold uppercase tracking-wider text-teal-800">
-                      Dados informados na Nota Fiscal
-                    </span>
-                    <span className="px-2 py-0.5 rounded-md bg-teal-600 text-white font-bold text-[10px]">
-                      {activeReq.invoice.paymentPreference}
-                    </span>
-                  </div>
-                  {activeReq.invoice.paymentDetails && (
-                    <p className="text-xs text-slate-800 font-medium whitespace-pre-line pt-1">
-                      {activeReq.invoice.paymentDetails}
-                    </p>
-                  )}
+            {/* Chave PIX em destaque se houver */}
+            {activeReq.pixKey && (
+              <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between text-xs">
+                <div>
+                  <span className="font-bold text-emerald-900 block text-[10px] uppercase">
+                    Chave PIX do Solicitante
+                  </span>
+                  <span className="font-mono font-bold text-slate-900">{activeReq.pixKey}</span>
                 </div>
-              )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(activeReq.pixKey!);
+                    alert('Chave PIX copiada!');
+                  }}
+                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-bold"
+                >
+                  Copiar PIX
+                </button>
+              </div>
+            )}
 
+            <form onSubmit={handlePaymentSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Valor Efetivamente Pago (R$) <span className="text-red-500">*</span>
+                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Valor Pago (R$) <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="number"
                   step="0.01"
+                  min="0.01"
                   required
                   value={amountPaid}
-                  onChange={e => setAmountPaid(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  onChange={(e) => setAmountPaid(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
                     Data do Pagamento <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="date"
                     required
                     value={date}
-                    onChange={e => setDate(e.target.value)}
+                    onChange={(e) => setDate(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
+                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
                     Forma de Pagamento <span className="text-red-500">*</span>
                   </label>
                   <select
                     value={method}
-                    onChange={e => setMethod(e.target.value as any)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                    onChange={(e) => setMethod(e.target.value as any)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
                   >
                     <option value="PIX">PIX</option>
                     <option value="Transferência Bancária">Transferência Bancária</option>
@@ -614,40 +945,41 @@ export const PaymentsManagement: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Identificador da Transação / Comprovante <span className="text-red-500">*</span>
+                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  ID da Transação / Autenticação
                 </label>
                 <input
                   type="text"
-                  required
-                  placeholder="Ex: PIX9876543212026"
                   value={transactionId}
-                  onChange={e => setTransactionId(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-teal-500"
+                  onChange={(e) => setTransactionId(e.target.value)}
+                  placeholder="Ex: E123456782026..."
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
               </div>
 
-              <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Anexo do Comprovante (PDF, JPG ou PNG)
+              {/* Anexo Obrigatório do Comprovante de Pagamento */}
+              <div className="bg-amber-50/70 border border-amber-200 rounded-xl p-3.5 space-y-2">
+                <label className="block font-bold uppercase tracking-wider text-amber-950 text-[11px]">
+                  Comprovante de Pagamento (OBRIGATÓRIO) <span className="text-red-500">*</span>
                 </label>
-                <div className="border-2 border-dashed border-teal-200 bg-teal-50/30 rounded-xl p-3.5 text-center">
-                  <Upload className="w-5 h-5 text-teal-600 mx-auto mb-1" />
-                  <input
-                    type="file"
-                    accept="image/*,.pdf"
-                    onChange={handleFileChange}
-                    className="w-full text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-teal-600 file:text-white hover:file:bg-teal-500 cursor-pointer"
-                  />
-                  {receiptUrl && (
-                    <span className="text-[11px] font-semibold text-teal-700 block mt-1.5">
-                      Selecionado: {receiptUrl}
-                    </span>
-                  )}
-                </div>
+                <p className="text-[11px] text-amber-800">
+                  O colaborador precisa visualizar e baixar este comprovante em seu painel.
+                </p>
+                <input
+                  type="file"
+                  required={!receiptUrl}
+                  accept="image/*,application/pdf"
+                  onChange={handleFileChange}
+                  className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:bg-teal-600 file:text-white file:font-semibold"
+                />
+                {receiptUrl && (
+                  <span className="text-emerald-700 font-semibold block text-[11px]">
+                    Arquivo anexado: {receiptUrl}
+                  </span>
+                )}
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setActiveReq(null)}
@@ -657,9 +989,11 @@ export const PaymentsManagement: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  disabled={uploadingReceipt}
                   className="px-5 py-2 rounded-xl bg-teal-600 hover:bg-teal-500 text-white font-bold shadow-md flex items-center gap-1.5"
                 >
-                  <Send className="w-3.5 h-3.5" /> Registrar Pagamento
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Confirmar Pagamento</span>
                 </button>
               </div>
             </form>
@@ -667,32 +1001,36 @@ export const PaymentsManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Modal Pagamento Reembolso */}
+      {/* Modal Quitação de Reembolso */}
       {activeReimbReq && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-4">
+          <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[92vh] overflow-y-auto p-4 sm:p-6 space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="font-extrabold text-slate-900 text-lg">Quitar Reembolso</h3>
-                <p className="text-xs text-slate-500">{activeReimbReq.code} • {activeReimbReq.operatorName}</p>
+                <h3 className="font-extrabold text-slate-900 text-base">Quitar Reembolso</h3>
+                <p className="text-xs text-slate-500">
+                  {activeReimbReq.code} • {activeReimbReq.operatorName}
+                </p>
               </div>
-              <button onClick={() => setActiveReimbReq(null)} className="text-slate-400 hover:text-slate-600 p-1">✕</button>
+              <button
+                onClick={() => setActiveReimbReq(null)}
+                className="text-slate-400 hover:text-slate-600 p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {/* Chave PIX */}
-            <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3.5 flex items-center justify-between text-xs">
-              <div className="flex items-center gap-2.5">
-                <KeyRound className="w-4 h-4 text-emerald-600 shrink-0" />
+            {/* Chave PIX em destaque */}
+            {(activeReimbReq.reimbursement?.pixKey || activeReimbReq.pixKey) && (
+              <div className="bg-purple-50 border border-purple-200 rounded-xl p-3 flex items-center justify-between text-xs">
                 <div>
-                  <span className="font-bold text-emerald-900 block text-[11px] uppercase tracking-wider">
-                    Chave PIX do Favorecido
+                  <span className="font-bold text-purple-900 block text-[10px] uppercase">
+                    Chave PIX do Reembolso
                   </span>
-                  <span className="font-mono text-emerald-800 font-bold select-all text-xs">
-                    {activeReimbReq.reimbursement?.pixKey || activeReimbReq.pixKey || 'Não informada'}
+                  <span className="font-mono font-bold text-slate-900">
+                    {activeReimbReq.reimbursement?.pixKey || activeReimbReq.pixKey}
                   </span>
                 </div>
-              </div>
-              {(activeReimbReq.reimbursement?.pixKey || activeReimbReq.pixKey) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -701,49 +1039,50 @@ export const PaymentsManagement: React.FC = () => {
                     );
                     alert('Chave PIX copiada!');
                   }}
-                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-[11px] font-bold shadow-xs"
+                  className="px-2.5 py-1 bg-purple-600 hover:bg-purple-500 text-white rounded-lg text-xs font-bold"
                 >
                   Copiar PIX
                 </button>
-              )}
-            </div>
+              </div>
+            )}
 
             <form onSubmit={handleReimbursementSubmit} className="space-y-4 text-xs">
               <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Valor do Reembolso Quitado (R$) <span className="text-red-500">*</span>
+                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Valor a Quitar (R$) <span className="text-red-500">*</span>
                 </label>
                 <input
                   type="number"
                   step="0.01"
+                  min="0.01"
                   required
                   value={reimbAmount}
-                  onChange={e => setReimbAmount(e.target.value)}
-                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
+                  onChange={(e) => setReimbAmount(e.target.value)}
+                  className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-purple-500"
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Data do Pagamento <span className="text-red-500">*</span>
+                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Data da Transferência <span className="text-red-500">*</span>
                   </label>
                   <input
                     type="date"
                     required
                     value={reimbDate}
-                    onChange={e => setReimbDate(e.target.value)}
+                    onChange={(e) => setReimbDate(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
                   />
                 </div>
                 <div>
-                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                    Forma de Pagamento <span className="text-red-500">*</span>
+                  <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                    Método <span className="text-red-500">*</span>
                   </label>
                   <select
                     value={reimbMethod}
-                    onChange={e => setReimbMethod(e.target.value as any)}
-                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-semibold"
+                    onChange={(e) => setReimbMethod(e.target.value as any)}
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
                   >
                     <option value="PIX">PIX</option>
                     <option value="Transferência Bancária">Transferência Bancária</option>
@@ -751,67 +1090,39 @@ export const PaymentsManagement: React.FC = () => {
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5 flex items-center justify-between">
-                  <span>Comprovante de Transferência do Reembolso</span>
-                  {readingReimbReceipt && <span className="text-purple-600 font-semibold lowercase">processando...</span>}
+              {/* Anexo Obrigatório do Comprovante */}
+              <div className="bg-purple-50/70 border border-purple-200 rounded-xl p-3.5 space-y-2">
+                <label className="block font-bold uppercase tracking-wider text-purple-950 text-[11px]">
+                  Comprovante de Transferência Bancária (OBRIGATÓRIO) <span className="text-red-500">*</span>
                 </label>
-                <label className="flex items-center justify-center gap-2 p-3 border-2 border-dashed border-purple-300 rounded-xl hover:border-purple-500 cursor-pointer bg-purple-50/50 transition-colors">
-                  <Upload className="w-4 h-4 text-purple-600" />
-                  <span className="text-xs text-slate-700 truncate font-semibold">
-                    {reimbReceiptUrl || 'Clique para anexar comprovante (PDF ou Imagem)'}
-                  </span>
-                  <input
-                    type="file"
-                    accept="image/*,application/pdf"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      setReadingReimbReceipt(true);
-                      try {
-                        const prep = await prepareUploadFile(file);
-                        setReimbReceiptUrl(prep.file.name || file.name);
-                        setReimbReceiptData(prep.dataUrl);
-                      } catch (err: any) {
-                        alert(err.message || 'Erro ao carregar comprovante');
-                      } finally {
-                        setReadingReimbReceipt(false);
-                      }
-                    }}
-                  />
-                </label>
+                <input
+                  type="file"
+                  required={!reimbReceiptUrl}
+                  accept="image/*,application/pdf"
+                  onChange={handleReimbFileChange}
+                  className="w-full text-xs text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-xl file:border-0 file:bg-purple-600 file:text-white file:font-semibold"
+                />
                 {reimbReceiptUrl && (
-                  <div className="flex items-center justify-between text-[11px] text-purple-900 bg-purple-100/60 px-2.5 py-1.5 rounded-lg border border-purple-200 mt-1">
-                    <span className="truncate">Anexo: <strong>{reimbReceiptUrl}</strong></span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setReimbReceiptUrl('');
-                        setReimbReceiptData(undefined);
-                      }}
-                      className="text-red-600 hover:text-red-800 font-bold ml-2 shrink-0"
-                    >
-                      Remover
-                    </button>
-                  </div>
+                  <span className="text-purple-800 font-semibold block text-[11px]">
+                    Arquivo anexado: {reimbReceiptUrl}
+                  </span>
                 )}
               </div>
 
               <div>
-                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5">
-                  Observações / Mensagem
+                <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
+                  Observações Financeiras
                 </label>
-                <textarea
-                  rows={2}
-                  placeholder="Ex: Reembolso referente a despesas adicionais quitado via PIX."
+                <input
+                  type="text"
+                  placeholder="Ex: Quitado via PIX Itaú..."
                   value={reimbNote}
-                  onChange={e => setReimbNote(e.target.value)}
+                  onChange={(e) => setReimbNote(e.target.value)}
                   className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-purple-500"
                 />
               </div>
 
-              <div className="flex justify-end gap-3 pt-4 border-t border-slate-100">
+              <div className="flex justify-end gap-3 pt-3 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setActiveReimbReq(null)}
@@ -821,9 +1132,11 @@ export const PaymentsManagement: React.FC = () => {
                 </button>
                 <button
                   type="submit"
+                  disabled={uploadingReimbReceipt}
                   className="px-5 py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold shadow-md flex items-center gap-1.5"
                 >
-                  <Send className="w-3.5 h-3.5" /> Quitar Reembolso
+                  <CheckCircle2 className="w-4 h-4" />
+                  <span>Confirmar Quitação do Reembolso</span>
                 </button>
               </div>
             </form>
@@ -831,7 +1144,20 @@ export const PaymentsManagement: React.FC = () => {
         </div>
       )}
 
-      {/* Visualizador de Documentos */}
+      {/* Timeline Modal */}
+      {selectedTimelineReq && (
+        <TimelineModal
+          request={selectedTimelineReq}
+          onClose={() => setSelectedTimelineReq(null)}
+        />
+      )}
+
+      {/* Rollback Modal */}
+      {rollbackReq && (
+        <RollbackModal request={rollbackReq} onClose={() => setRollbackReq(null)} />
+      )}
+
+      {/* Document Viewer Modal */}
       {viewingDoc && (
         <DocumentViewerModal
           title={viewingDoc.title}
