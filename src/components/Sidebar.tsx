@@ -169,12 +169,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: requests.filter((r) => r.status === 'Solicitação enviada').length,
     },
     {
-      id: 'nota-fiscais',
-      label: 'Notas fiscais (Vist. Externo)',
-      icon: <FileSpreadsheet className="w-5 h-5" />,
-      badge: notasEquipe.filter((n) => n.status === 'Emitida').length,
-    },
-    {
       id: 'ameta-comprovantes',
       label: 'Comprovantes (Vist. AMETA)',
       icon: <Camera className="w-5 h-5" />,
