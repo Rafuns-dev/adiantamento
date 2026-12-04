@@ -5,6 +5,12 @@ import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
 import { downloadFile, isImageFile, isPdfFile, prepareUploadFile } from '../../utils/fileHelpers';
 import {
+  formatBalanceBreakdown,
+  formatBRL,
+  getAmetaRequestBalance,
+  getCollaboratorAmetaBalance,
+} from '../../utils/ametaBalance';
+import {
   Camera,
   FileText,
   Upload,
@@ -120,6 +126,7 @@ export const ComprovantesArea: React.FC = () => {
   );
   const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
   const [finalizing, setFinalizing] = useState(false);
+  const [openBalanceCardId, setOpenBalanceCardId] = useState<string | null>(null);
 
   const notasList = useMemo(() => {
     if (isAmetaTeam) return [];
@@ -368,11 +375,11 @@ export const ComprovantesArea: React.FC = () => {
   const totalSentAmount = activeComprovantes.reduce((acc, c) => acc + (c.valor || 0), 0);
   const totalStagedAmount = stagedItems.reduce((acc, s) => acc + s.valor, 0);
   const totalCombinedAmount = totalSentAmount + totalStagedAmount;
-  const targetAmount =
-    selectedNota?.valor ||
-    selectedRequest?.payment?.amountPaid ||
-    selectedRequest?.amountRequested ||
-    0;
+  const targetAmount = selectedNota
+    ? selectedNota.valor
+    : selectedRequest
+    ? getAmetaRequestBalance(selectedRequest, comprovantes).advanceAmount
+    : 0;
   const balanceDiff = targetAmount - totalCombinedAmount;
 
   const [baixaModalOpen, setBaixaModalOpen] = useState(false);
@@ -500,9 +507,20 @@ export const ComprovantesArea: React.FC = () => {
             ametaRequestsList.map((req) => {
               const reqCompList = comprovantes.filter((c) => c.requestId === req.id);
               const countComp = reqCompList.length;
-              const totalCompVal = reqCompList.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
-              const advanceVal = req.payment?.amountPaid || req.amountRequested || 0;
-              const cardDiff = advanceVal - totalCompVal;
+              const reqBal = getAmetaRequestBalance(req, comprovantes);
+              const totalCompVal = reqBal.totalProven;
+              const advanceVal = reqBal.advanceAmount;
+              const cardDiff = reqBal.rawDiff;
+              const collabBal = getCollaboratorAmetaBalance(
+                req.operatorId,
+                requests,
+                comprovantes,
+                users,
+                req.operatorName
+              );
+              const breakdownText = formatBalanceBreakdown(collabBal.items);
+              const isPopoverOpen = openBalanceCardId === req.id;
+
               return (
                 <div
                   key={req.id}
@@ -511,17 +529,24 @@ export const ComprovantesArea: React.FC = () => {
                   <div className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2 flex-wrap">
                       <span className="font-extrabold text-slate-900 text-base">{req.code}</span>
-                      <span
-                        className={`px-2.5 py-1 rounded-md text-[10px] font-bold ${
-                          req.status === 'Finalizado'
-                            ? 'bg-teal-100 text-teal-800 border border-teal-200'
-                            : req.status === 'Pago'
-                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
-                            : 'bg-amber-100 text-amber-800 border border-amber-200'
-                        }`}
-                      >
-                        {req.status}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {req.saldoCompensadoEm && (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-600 border border-slate-200">
+                            Compensado{req.saldoCompensadoEm.requestCode ? ` em ${req.saldoCompensadoEm.requestCode}` : ''}
+                          </span>
+                        )}
+                        <span
+                          className={`px-2.5 py-1 rounded-md text-[10px] font-bold ${
+                            req.status === 'Finalizado'
+                              ? 'bg-teal-100 text-teal-800 border border-teal-200'
+                              : req.status === 'Pago'
+                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                              : 'bg-amber-100 text-amber-800 border border-amber-200'
+                          }`}
+                        >
+                          {req.status}
+                        </span>
+                      </div>
                     </div>
 
                     {req.activityFinalizedByCollaborator && req.status !== 'Finalizado' && (
@@ -531,11 +556,53 @@ export const ComprovantesArea: React.FC = () => {
                       </div>
                     )}
 
-                    <div>
-                      {isAdmin && (
-                        <div className="text-sm font-bold text-slate-900">{req.operatorName}</div>
-                      )}
-                      <div className="text-xs font-semibold text-slate-700">{req.destination}</div>
+                    <div className="space-y-1">
+                      <div className="text-sm font-bold text-slate-900">{req.operatorName}</div>
+
+                      {/* Saldo unificado do colaborador (soma de todas as solicitações pagas/finalizadas não compensadas) */}
+                      <div className="relative group">
+                        {collabBal.totalSaldo > 0 ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOpenBalanceCardId((prev) => (prev === req.id ? null : req.id))
+                              }
+                              title={`Composição do saldo: ${breakdownText}`}
+                              className="w-full text-left px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100/80 border border-amber-200 text-amber-900 text-xs font-extrabold flex items-center justify-between gap-2 transition-colors"
+                            >
+                              <span>
+                                Saldo total do colaborador:{' '}
+                                <span className="tabular-nums">{formatBRL(collabBal.totalSaldo)}</span>
+                              </span>
+                              <span className="text-[10px] font-semibold text-amber-700 underline shrink-0">
+                                {collabBal.items.length} {collabBal.items.length === 1 ? 'chamado' : 'chamados'}
+                              </span>
+                            </button>
+
+                            <div
+                              className={`${
+                                isPopoverOpen
+                                  ? 'block'
+                                  : 'hidden group-hover:block'
+                              } mt-1.5 p-2.5 rounded-xl bg-slate-900 text-white text-[11px] shadow-lg space-y-1`}
+                            >
+                              <div className="font-bold text-teal-300 uppercase tracking-wider text-[10px]">
+                                Origem do saldo ({req.operatorName}):
+                              </div>
+                              <div className="text-slate-100 leading-relaxed tabular-nums">
+                                {breakdownText}
+                              </div>
+                            </div>
+                          </>
+                        ) : (
+                          <div className="text-[11px] font-semibold text-slate-400">
+                            Sem saldo
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="text-xs font-semibold text-slate-700 pt-0.5">{req.destination}</div>
                       <div className="text-xs text-teal-700 font-medium">{req.purpose}</div>
                       {req.activities && (
                         <div className="text-xs text-slate-600 line-clamp-2 mt-1">
@@ -548,13 +615,18 @@ export const ComprovantesArea: React.FC = () => {
                       <div className="flex justify-between">
                         <span className="text-slate-500">Valor Adiantamento:</span>
                         <span className="font-bold text-slate-900 tabular-nums">
-                          R$ {advanceVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          {formatBRL(advanceVal)}
                         </span>
                       </div>
+                      {(req.saldoAnteriorAbatido || 0) > 0 && (
+                        <div className="text-[10px] text-slate-500 text-right">
+                          (Pago {formatBRL(req.payment?.amountPaid ?? req.amountRequested ?? 0)} + Saldo anterior {formatBRL(req.saldoAnteriorAbatido || 0)})
+                        </div>
+                      )}
                       <div className="flex justify-between">
                         <span className="text-slate-500">Total Comprovado:</span>
                         <span className="font-bold text-teal-700 tabular-nums">
-                          R$ {totalCompVal.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}{' '}
+                          {formatBRL(totalCompVal)}{' '}
                           <span className="text-[10px] font-normal text-slate-500">({countComp})</span>
                         </span>
                       </div>
@@ -564,9 +636,9 @@ export const ComprovantesArea: React.FC = () => {
                           cardDiff > 0 ? 'text-amber-700' : cardDiff < 0 ? 'text-purple-700' : 'text-emerald-700'
                         }`}>
                           {cardDiff > 0
-                            ? `R$ ${cardDiff.toFixed(2)} (Devolver)`
+                            ? `${formatBRL(cardDiff)} (Devolver)`
                             : cardDiff < 0
-                            ? `R$ ${Math.abs(cardDiff).toFixed(2)} (Reembolso)`
+                            ? `${formatBRL(Math.abs(cardDiff))} (Reembolso)`
                             : 'R$ 0,00 (Zerado)'}
                         </span>
                       </div>

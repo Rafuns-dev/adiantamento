@@ -14,6 +14,7 @@ import {
   Receipt,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import { formatBRL, getCollaboratorAmetaBalance } from '../../utils/ametaBalance';
 
 interface NewRequestProps {
   setCurrentTab: (tab: string) => void;
@@ -26,7 +27,7 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
   editingRequest,
   onCloseEdit,
 }) => {
-  const { createRequest, updateRequest, currentUser, syncError } = useApp();
+  const { createRequest, updateRequest, currentUser, requests, comprovantes, users, syncError } = useApp();
 
   const isEditing = Boolean(editingRequest);
   const isVistoriadorAmeta = currentUser?.role === 'vistoria_ameta';
@@ -80,6 +81,10 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
   }, [editingRequest]);
 
   if (!currentUser) return null;
+
+  const myAmetaBalance = isVistoriadorAmeta
+    ? getCollaboratorAmetaBalance(currentUser.id, requests, comprovantes, users, currentUser.name)
+    : null;
 
   const handleSubmitClick = (e: React.FormEvent) => {
     e.preventDefault();
@@ -211,6 +216,39 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
           <span className="text-xs font-bold text-slate-800">{currentUser.name}</span>
         </div>
       </div>
+
+      {/* Aviso de Saldo Anterior Unificado (Vistoriador AMETA) */}
+      {isVistoriadorAmeta && myAmetaBalance && myAmetaBalance.totalSaldo > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 text-amber-950 p-4 sm:p-5 rounded-2xl flex items-start gap-3 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-2 flex-1">
+            <p className="text-sm font-extrabold text-amber-950 leading-snug">
+              Você tem <span className="tabular-nums underline">{formatBRL(myAmetaBalance.totalSaldo)}</span> de saldo de adiantamentos anteriores, que será descontado desta solicitação.
+            </p>
+            <div className="bg-white/80 border border-amber-200 rounded-xl p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                Solicitações que compõem seu saldo:
+              </span>
+              <ul className="space-y-1">
+                {myAmetaBalance.items.map((item) => (
+                  <li
+                    key={item.requestId}
+                    className="flex items-center justify-between gap-2 text-xs text-slate-800"
+                  >
+                    <span className="truncate">
+                      <strong className="font-bold text-slate-900">{item.code}</strong>
+                      {item.destination ? ` • ${item.destination}` : ''}
+                    </span>
+                    <span className="font-extrabold text-amber-800 tabular-nums shrink-0">
+                      {formatBRL(item.saldo)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Adjustment Reason Banner when Editing */}
       {isEditing && adjustNote && (

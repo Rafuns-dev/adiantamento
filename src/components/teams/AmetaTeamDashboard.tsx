@@ -1,13 +1,14 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
-import { Camera, Clock, CheckCircle2, ArrowRight, DollarSign, FilePlus } from 'lucide-react';
+import { Camera, Clock, CheckCircle2, ArrowRight, DollarSign, FilePlus, AlertCircle } from 'lucide-react';
+import { formatBRL, getCollaboratorAmetaBalance } from '../../utils/ametaBalance';
 
 interface AmetaTeamDashboardProps {
   setCurrentTab: (tab: string) => void;
 }
 
 export const AmetaTeamDashboard: React.FC<AmetaTeamDashboardProps> = ({ setCurrentTab }) => {
-  const { requests, comprovantes, currentUser } = useApp();
+  const { requests, comprovantes, users, currentUser } = useApp();
 
   const myAmetaAdvances = requests.filter(
     (r) =>
@@ -22,19 +23,10 @@ export const AmetaTeamDashboard: React.FC<AmetaTeamDashboardProps> = ({ setCurre
   );
   const concluidos = myAmetaAdvances.filter((r) => r.status === 'Finalizado');
 
-  // Saldo disponível conta SOMENTE solicitações já pagas (Pago ou Finalizado com pagamento registrado)
-  const paidAdvances = myAmetaAdvances.filter(
-    (r) => Boolean(r.payment) && (r.status === 'Pago' || r.status === 'Finalizado')
-  );
-  const totalPaid = paidAdvances.reduce(
-    (acc, r) => acc + (r.payment?.amountPaid || r.amountRequested || 0),
-    0
-  );
-  const totalProven = paidAdvances.reduce((acc, r) => {
-    const reqComps = comprovantes.filter((c) => c.requestId === r.id);
-    return acc + reqComps.reduce((sum, c) => sum + (c.valor || 0), 0);
-  }, 0);
-  const saldoDisponivel = totalPaid - totalProven;
+  const myBalance = currentUser
+    ? getCollaboratorAmetaBalance(currentUser.id, requests, comprovantes, users, currentUser.name)
+    : null;
+  const saldoDisponivel = myBalance?.totalSaldo ?? 0;
 
   return (
     <div className="space-y-6">
@@ -68,6 +60,39 @@ export const AmetaTeamDashboard: React.FC<AmetaTeamDashboardProps> = ({ setCurre
           </button>
         </div>
       </div>
+
+      {/* Aviso em destaque de Saldo Anterior (somente quando saldo > 0) */}
+      {myBalance && myBalance.totalSaldo > 0 && (
+        <div className="bg-amber-50 border-2 border-amber-300 text-amber-950 p-5 rounded-2xl flex items-start gap-3 shadow-xs">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />
+          <div className="text-xs space-y-2 flex-1">
+            <p className="text-sm font-extrabold text-amber-950 leading-snug">
+              Você tem <span className="tabular-nums underline">{formatBRL(myBalance.totalSaldo)}</span> de saldo de adiantamentos anteriores, que será descontado na próxima solicitação.
+            </p>
+            <div className="bg-white/80 border border-amber-200 rounded-xl p-3 space-y-1">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-800 block">
+                Composição do saldo em aberto:
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {myBalance.items.map((item) => (
+                  <div
+                    key={item.requestId}
+                    className="flex items-center justify-between gap-2 bg-amber-50/70 border border-amber-100 rounded-lg px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate text-slate-800">
+                      <strong className="font-bold text-slate-900">{item.code}</strong>
+                      {item.destination ? ` • ${item.destination}` : ''}
+                    </span>
+                    <span className="font-extrabold text-amber-800 tabular-nums shrink-0">
+                      {formatBRL(item.saldo)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
@@ -108,15 +133,17 @@ export const AmetaTeamDashboard: React.FC<AmetaTeamDashboardProps> = ({ setCurre
         <div className="bg-white rounded-2xl p-6 border border-slate-200 shadow-xs flex items-center justify-between">
           <div>
             <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
-              Saldo Disponível
+              Saldo Unificado em Aberto
             </span>
-            <span className="text-2xl font-extrabold text-slate-900 tabular-nums mt-2 block">
-              {saldoDisponivel >= 0
-                ? `R$ ${saldoDisponivel.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-                : `- R$ ${Math.abs(saldoDisponivel).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+            <span className={`text-2xl font-extrabold tabular-nums mt-2 block ${
+              saldoDisponivel > 0 ? 'text-amber-700' : 'text-slate-900'
+            }`}>
+              {formatBRL(saldoDisponivel)}
             </span>
             <span className="text-[11px] text-slate-500 mt-1 block">
-              Apenas adiantamentos já pagos ({paidAdvances.length})
+              {myBalance && myBalance.items.length > 0
+                ? `${myBalance.items.length} solicitação(ões) com saldo a compensar`
+                : 'Sem saldo em aberto'}
             </span>
           </div>
           <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 text-slate-700 flex items-center justify-center">

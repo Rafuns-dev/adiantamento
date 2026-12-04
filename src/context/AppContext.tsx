@@ -27,6 +27,13 @@ import {
 } from '../types';
 import { auth, googleProvider, getProvisioningAuth } from '../firebase';
 import {
+  formatBRL,
+  getCollaboratorAmetaBalance,
+  isAmetaRequest,
+  isExternalRequest,
+  round2,
+} from '../utils/ametaBalance';
+import {
   atualizarNotaFirestore,
   atualizarStatusCadastroFirestore,
   criarCadastroPublicoFirestore,
@@ -727,6 +734,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       patch.darBaixaDetails = undefined;
     }
 
+    // Se estiver revertendo aprovação AMETA (Aguardando pagamento -> Solicitação enviada) que abateu saldo anterior,
+    // restaurar o saldo nas solicitações de origem para não perder o saldo do colaborador.
+    const isRollingBackAmetaApproval =
+      isAmeta && st === 'Aguardando pagamento' && targetStatus === 'Solicitação enviada';
+    if (isRollingBackAmetaApproval && req.compensatedFromRequests && req.compensatedFromRequests.length > 0) {
+      for (const compItem of req.compensatedFromRequests) {
+        const srcReq = requests.find((r) => r.id === compItem.requestId);
+        if (!srcReq) continue;
+        const srcPatch: Partial<AdvanceRequest> = {};
+        if (compItem.fullyCompensated && srcReq.saldoCompensadoEm?.requestId === req.id) {
+          srcPatch.saldoCompensadoEm = undefined;
+        } else if (!compItem.fullyCompensated) {
+          const prevPartial = srcReq.saldoCompensadoParcial || 0;
+          const nextPartial = Math.max(0, round2(prevPartial - compItem.amount));
+          srcPatch.saldoCompensadoParcial = nextPartial > 0 ? nextPartial : undefined;
+        }
+        await persistRequest(
+          withHistory(srcReq, `Compensação de saldo revertida (${req.code})`, {
+            comment: `Estorno de ${formatBRL(compItem.amount)} porque ${req.code} voltou para "${targetStatus}". Motivo: ${motivo}`,
+            statusAfter: srcReq.status,
+            patch: srcPatch,
+          })
+        );
+      }
+      if (req.approvedAmountBruto !== undefined) {
+        patch.amountRequested = req.approvedAmountBruto;
+      }
+      patch.approvedAmountBruto = undefined;
+      patch.saldoAnteriorAbatido = undefined;
+      patch.compensatedFromRequests = undefined;
+      extraComment += ` | Compensação de saldo anterior (${formatBRL(req.saldoAnteriorAbatido || 0)}) revertida nas solicitações de origem.`;
+    }
+
     const ok = await persistRequest(
       withHistory(req, `Etapa revertida por ${currentUser.name}: ${motivo}`, {
         comment: `De: ${st} → Para: ${targetStatus}. Motivo: ${motivo}${extraComment}`,
@@ -1155,9 +1195,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
-    const isAmeta =
-      req.requesterRole === 'vistoria_ameta' ||
-      users.find((u) => u.id === req.operatorId)?.role === 'vistoria_ameta';
+    const isAmeta = isAmetaRequest(req, users);
 
     if (isAmeta && req.status !== 'Solicitação enviada') {
       setSyncError('Esta solicitação AMETA não está na etapa "Solicitação enviada" para aprovação.');
@@ -1166,13 +1204,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const validAmount =
       approvedAmount !== undefined && !Number.isNaN(approvedAmount) && approvedAmount > 0
-        ? approvedAmount
+        ? round2(approvedAmount)
         : undefined;
 
-    const finalAmount = validAmount !== undefined ? validAmount : req.amountRequested;
+    const finalAmount = validAmount !== undefined ? validAmount : round2(req.amountRequested);
     if (isAmeta && (!finalAmount || finalAmount <= 0)) {
       setSyncError('Informe um valor válido definido pelo coordenador antes de aprovar.');
       return false;
+    }
+
+    // AMETA: calcula em tempo real o saldo unificado anterior do colaborador, abate do valor aprovado
+    // e marca as solicitações usadas como compensadas (saldoCompensadoEm) com registro no histórico dos dois chamados.
+    let netAmountToPay = finalAmount;
+    let valorAbatido = 0;
+    const compensatedList: Array<{
+      requestId: string;
+      code: string;
+      amount: number;
+      fullyCompensated: boolean;
+    }> = [];
+
+    if (isAmeta && req.requestType !== 'reembolso') {
+      const collabBalance = getCollaboratorAmetaBalance(
+        req.operatorId,
+        requests,
+        comprovantes,
+        users,
+        req.operatorName
+      );
+      if (collabBalance.totalSaldo > 0) {
+        valorAbatido = round2(Math.min(collabBalance.totalSaldo, finalAmount));
+        netAmountToPay = Math.max(0, round2(finalAmount - valorAbatido));
+
+        let remainingToDeduct = valorAbatido;
+        const now = new Date().toISOString();
+
+        for (const item of collabBalance.items) {
+          if (remainingToDeduct <= 0.004) break;
+          const srcReq = requests.find((r) => r.id === item.requestId);
+          if (!srcReq) continue;
+
+          const usedAmount = round2(Math.min(item.saldo, remainingToDeduct));
+          remainingToDeduct = round2(remainingToDeduct - usedAmount);
+          const fullyCompensated = usedAmount >= round2(item.saldo - 0.004);
+
+          const srcPatch: Partial<AdvanceRequest> = fullyCompensated
+            ? {
+                saldoRestante: 0,
+                saldoCompensadoEm: {
+                  requestId: req.id,
+                  requestCode: req.code,
+                  data: now,
+                  valorCompensado: usedAmount,
+                },
+              }
+            : {
+                saldoRestante: round2(item.saldo - usedAmount),
+                saldoCompensadoParcial: round2((srcReq.saldoCompensadoParcial || 0) + usedAmount),
+              };
+
+          const srcOk = await persistRequest(
+            withHistory(srcReq, `Saldo compensado na solicitação ${req.code}`, {
+              comment: fullyCompensated
+                ? `Saldo de ${formatBRL(usedAmount)} compensado integralmente na aprovação de ${req.code} (${req.destination}).`
+                : `Abatido parcialmente ${formatBRL(usedAmount)} na aprovação de ${req.code} (${req.destination}). Restam ${formatBRL(round2(item.saldo - usedAmount))} nesta solicitação.`,
+              statusAfter: srcReq.status,
+              patch: srcPatch,
+            })
+          );
+          if (!srcOk) {
+            return false;
+          }
+
+          compensatedList.push({
+            requestId: srcReq.id,
+            code: srcReq.code,
+            amount: usedAmount,
+            fullyCompensated,
+          });
+        }
+      }
     }
 
     // AMETA: aprova APENAS para "Aguardando pagamento", SEM criar payment, SEM marcar Pago e SEM ir para Comprovantes.
@@ -1181,19 +1292,34 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ? 'Solicitação Aprovada pelo Coordenador (Sem NF - Aguardando Pagamento)'
       : 'Solicitação Aprovada pelo Coordenador / Financeiro';
 
-    const amountNote = validAmount
-      ? `Valor definido pelo Coordenador: R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-      : '';
-    const fullComment = [amountNote, comment?.trim()].filter(Boolean).join(' — ') || undefined;
+    const notes: string[] = [];
+    if (isAmeta) {
+      notes.push(`Valor aprovado: ${formatBRL(finalAmount)}`);
+      if (valorAbatido > 0) {
+        const sourcesText = compensatedList
+          .map((c) => `${c.code}: ${formatBRL(c.amount)}`)
+          .join(', ');
+        notes.push(
+          `Saldo anterior descontado: ${formatBRL(valorAbatido)} (${sourcesText}) • Valor líquido a pagar: ${formatBRL(netAmountToPay)}`
+        );
+      }
+    } else if (validAmount) {
+      notes.push(`Valor definido pelo Coordenador: ${formatBRL(validAmount)}`);
+    }
+    if (comment?.trim()) notes.push(comment.trim());
+    const fullComment = notes.join(' — ') || undefined;
 
     const ok = await persistRequest(
       withHistory(req, actionTitle, {
         comment: fullComment,
         statusAfter: nextStatus,
         patch: {
-          amountRequested: finalAmount,
+          amountRequested: isAmeta ? netAmountToPay : finalAmount,
           ...(isAmeta
             ? {
+                approvedAmountBruto: finalAmount,
+                saldoAnteriorAbatido: valorAbatido > 0 ? valorAbatido : undefined,
+                compensatedFromRequests: compensatedList.length > 0 ? compensatedList : undefined,
                 payment: undefined,
                 advanceReceiptUrl: undefined,
                 advanceReceiptData: undefined,
@@ -1209,19 +1335,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isAmeta) {
       addNotification(
         'Solicitação Aprovada',
-        `${req.code} aprovada, aguardando pagamento`,
+        valorAbatido > 0
+          ? `${req.code} aprovada, aguardando pagamento (líquido ${formatBRL(netAmountToPay)} após abater ${formatBRL(valorAbatido)} de saldo anterior)`
+          : `${req.code} aprovada, aguardando pagamento`,
         { recipientRoles: ['admin', 'financeiro'] }
       );
       addNotification(
         'Solicitação Aprovada',
-        `Sua solicitação ${req.code} foi aprovada (R$ ${finalAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}) e encaminhada para pagamento pelo financeiro.`,
+        valorAbatido > 0
+          ? `Sua solicitação ${req.code} foi aprovada em ${formatBRL(finalAmount)}. Após descontar ${formatBRL(valorAbatido)} de saldo anterior, o valor líquido de ${formatBRL(netAmountToPay)} seguiu para o financeiro.`
+          : `Sua solicitação ${req.code} foi aprovada (${formatBRL(finalAmount)}) e encaminhada para pagamento pelo financeiro.`,
         { recipientUid: req.operatorId }
       );
     } else {
       addNotification(
         'Solicitação Aprovada',
         validAmount
-          ? `Sua solicitação ${req.code} foi aprovada com valor de R$ ${validAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}.`
+          ? `Sua solicitação ${req.code} foi aprovada com valor de ${formatBRL(validAmount)}.`
           : `Sua solicitação ${req.code} foi aprovada.`,
         { recipientUid: req.operatorId }
       );
@@ -1354,19 +1484,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    if (!paymentData.receiptUrl || !paymentData.receiptData) {
+    const isFullyCoveredByPreviousBalance =
+      req.amountRequested === 0 && (req.saldoAnteriorAbatido || 0) > 0;
+
+    if (
+      !isFullyCoveredByPreviousBalance &&
+      (!paymentData.receiptUrl || !paymentData.receiptData)
+    ) {
       setSyncError('É obrigatório anexar o comprovante de pagamento (PDF/JPG/PNG) para registrar como Pago.');
       return false;
     }
 
-    if (!paymentData.amountPaid || Number.isNaN(paymentData.amountPaid) || paymentData.amountPaid <= 0) {
+    if (
+      Number.isNaN(paymentData.amountPaid) ||
+      paymentData.amountPaid < 0 ||
+      (!isFullyCoveredByPreviousBalance && paymentData.amountPaid <= 0)
+    ) {
       setSyncError('Informe um valor pago válido.');
       return false;
     }
 
-    const isAmeta =
-      req.requesterRole === 'vistoria_ameta' ||
-      users.find((u) => u.id === req.operatorId)?.role === 'vistoria_ameta';
+    const isAmeta = isAmetaRequest(req, users);
 
     // Etapa 3: somente aqui o status vira "Pago" (tanto AMETA quanto Externo).
     const statusAfter: RequestStatus = 'Pago';
@@ -1378,9 +1516,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       advancePaidDate: paymentData.date,
     };
 
+    const paymentComment = isFullyCoveredByPreviousBalance && paymentData.amountPaid === 0
+      ? `Quitação integral por compensação de saldo anterior (${formatBRL(req.saldoAnteriorAbatido || 0)}). Valor líquido transferido: R$ 0,00.`
+      : `Valor de ${formatBRL(paymentData.amountPaid)} pago via ${paymentData.method}${paymentData.transactionId ? ` (ID: ${paymentData.transactionId})` : ''}.${paymentData.receiptUrl ? ` Comprovante anexado: ${paymentData.receiptUrl}.` : ''}`;
+
     const ok = await persistRequest(
       withHistory(req, isAmeta ? 'Pagamento de Adiantamento Realizado (AMETA)' : 'Pagamento Registrado', {
-        comment: `Valor de R$ ${paymentData.amountPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} pago via ${paymentData.method}${paymentData.transactionId ? ` (ID: ${paymentData.transactionId})` : ''}. Comprovante anexado: ${paymentData.receiptUrl}.`,
+        comment: paymentComment,
         statusAfter,
         patch,
       })
@@ -1390,7 +1532,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification(
       'Pagamento realizado',
       isAmeta
-        ? `Pagamento realizado para a solicitação ${req.code} (R$ ${paymentData.amountPaid.toLocaleString('pt-BR', { minimumFractionDigits: 2 })} via ${paymentData.method}). Veja o comprovante em Minhas Solicitações.`
+        ? isFullyCoveredByPreviousBalance && paymentData.amountPaid === 0
+          ? `Sua solicitação ${req.code} foi liberada como Paga (coberta integralmente pelo saldo anterior de ${formatBRL(req.saldoAnteriorAbatido || 0)}).`
+          : `Pagamento realizado para a solicitação ${req.code} (${formatBRL(paymentData.amountPaid)} via ${paymentData.method}). Veja o comprovante em Minhas Solicitações.`
         : `Pagamento da sua solicitação ${req.code} registrado com sucesso.`,
       { recipientUid: req.operatorId }
     );
@@ -1453,6 +1597,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!currentUser) return false;
     const req = requests.find((r) => r.id === id);
     if (!req) return false;
+    if (!isExternalRequest(req, users)) {
+      setSyncError('Liquidação / desconto aplica-se somente a solicitações de Vistoriador Externo.');
+      return false;
+    }
+    if (req.status !== 'Finalizado' && req.status !== 'Pago') {
+      setSyncError('Só é permitido liquidar solicitações com status Finalizado ou Pago.');
+      return false;
+    }
     const discountObj = {
       descontado: true,
       data: opts.data,

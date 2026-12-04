@@ -19,9 +19,14 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import {
+  formatBRL,
+  getAmetaRequestBalance,
+  getCollaboratorAmetaBalance,
+} from '../../utils/ametaBalance';
 
 export const MyRequests: React.FC = () => {
-  const { requests, comprovantes, currentUser } = useApp();
+  const { requests, comprovantes, users, currentUser } = useApp();
 
   if (!currentUser) return null;
 
@@ -40,23 +45,13 @@ export const MyRequests: React.FC = () => {
   const isAmetaUser = currentUser.role === 'vistoria_ameta';
   const myRequests = requests.filter(r => r.operatorId === currentUser.id);
 
-  // Saldo disponível do colaborador AMETA conta SOMENTE solicitações já pagas (Pago ou Finalizado com pagamento registrado)
-  const myPaidAmetaAdvances = myRequests.filter(
-    r =>
-      r.requesterRole === 'vistoria_ameta' &&
-      r.requestType !== 'reembolso' &&
-      Boolean(r.payment) &&
-      (r.status === 'Pago' || r.status === 'Finalizado')
-  );
-  const totalPaidAmetaAmount = myPaidAmetaAdvances.reduce(
-    (acc, r) => acc + (r.payment?.amountPaid || r.amountRequested || 0),
-    0
-  );
-  const totalProvenAmetaAmount = myPaidAmetaAdvances.reduce((acc, r) => {
-    const reqComps = comprovantes.filter(c => c.requestId === r.id);
-    return acc + reqComps.reduce((s, c) => s + (c.valor || 0), 0);
-  }, 0);
-  const availableAmetaBalance = totalPaidAmetaAmount - totalProvenAmetaAmount;
+  // Saldo unificado do colaborador AMETA calculado em tempo real do Firestore
+  const myAmetaBalance = isAmetaUser
+    ? getCollaboratorAmetaBalance(currentUser.id, requests, comprovantes, users, currentUser.name)
+    : null;
+  const totalPaidAmetaAmount = myAmetaBalance?.totalAdiantado ?? 0;
+  const totalProvenAmetaAmount = myAmetaBalance?.totalComprovado ?? 0;
+  const availableAmetaBalance = myAmetaBalance?.totalSaldo ?? 0;
 
   const filteredRequests = myRequests.filter(req => {
     const matchesSearch =
@@ -151,19 +146,15 @@ export const MyRequests: React.FC = () => {
           </div>
           <div className="bg-slate-900 text-white rounded-2xl p-4 border border-slate-800 shadow-xs">
             <span className="text-[11px] font-bold uppercase tracking-wider text-teal-400 block">
-              Saldo Disponível do Colaborador
+              Saldo Unificado do Colaborador
             </span>
             <span className="text-xl font-extrabold tabular-nums mt-1 block">
-              {availableAmetaBalance >= 0
-                ? `R$ ${availableAmetaBalance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-                : `- R$ ${Math.abs(availableAmetaBalance).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`}
+              {formatBRL(availableAmetaBalance)}
             </span>
             <span className="text-[11px] text-slate-400 mt-0.5 block">
               {availableAmetaBalance > 0
-                ? 'Saldo em aberto para comprovar/devolver'
-                : availableAmetaBalance < 0
-                ? 'Excedente a reembolsar'
-                : 'Contas zeradas'}
+                ? 'Saldo em aberto a compensar na próxima solicitação'
+                : 'Sem saldo em aberto'}
             </span>
           </div>
         </div>
@@ -192,14 +183,13 @@ export const MyRequests: React.FC = () => {
                 </tr>
               ) : (
                 filteredRequests.map(req => {
-                  const reqComps = comprovantes.filter(c => c.requestId === req.id);
-                  const totalComprovado = reqComps.reduce((acc, c) => acc + (c.valor || 0), 0);
-                  const advanceAmount = req.payment?.amountPaid || req.amountRequested || 0;
-                  const saldoDiff = advanceAmount - totalComprovado;
+                  const reqBal = getAmetaRequestBalance(req, comprovantes);
+                  const totalComprovado = reqBal.totalProven;
+                  const advanceAmount = reqBal.advanceAmount;
+                  const saldoDiff = reqBal.rawDiff;
                   const isAmetaReq = req.requesterRole === 'vistoria_ameta';
                   const isPaidAmeta =
                     isAmetaReq &&
-                    Boolean(req.payment) &&
                     (req.status === 'Pago' ||
                       req.status === 'Aguardando comprovante' ||
                       req.status === 'Finalizado');

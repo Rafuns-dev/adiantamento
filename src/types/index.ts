@@ -246,10 +246,21 @@ export interface AdvanceRequest {
     observacao?: string;
   };
   saldoRestante?: number;
+  saldoCompensadoParcial?: number;
   saldoCompensadoEm?: {
     requestId: string;
+    requestCode?: string;
     data: string;
+    valorCompensado?: number;
   };
+  approvedAmountBruto?: number;
+  saldoAnteriorAbatido?: number;
+  compensatedFromRequests?: Array<{
+    requestId: string;
+    code: string;
+    amount: number;
+    fullyCompensated: boolean;
+  }>;
   reimbursementItems?: Array<{
     id: string;
     categoria: ExpenseCategory;

@@ -23,6 +23,14 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import {
+  formatBalanceBreakdown,
+  formatBRL,
+  getAmetaRequestBalance,
+  getCollaboratorAmetaBalance,
+  isAmetaRequest,
+  round2,
+} from '../../utils/ametaBalance';
 
 function calcDays(startDate: string, endDate: string): number | null {
   if (!startDate || !endDate) return null;
@@ -42,6 +50,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
   const {
     requests,
     comprovantes,
+    users,
     approveRequest,
     rejectRequest,
     returnRequestForAdjustment,
@@ -259,7 +268,12 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                   </td>
                 </tr>
               ) : (
-                filteredRequests.map(req => (
+                filteredRequests.map(req => {
+                  const isAmeta = isAmetaRequest(req, users);
+                  const collabBal = isAmeta
+                    ? getCollaboratorAmetaBalance(req.operatorId, requests, comprovantes, users, req.operatorName)
+                    : null;
+                  return (
                   <tr
                     key={req.id}
                     onClick={() => setDetailReq(req)}
@@ -274,8 +288,18 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                           </span>
                         )}
                       </div>
-                      <span className="text-xs text-slate-600 font-semibold block mt-0.5">{req.operatorName}</span>
-                      {req.requesterRole === 'vistoria_ameta' && (
+                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
+                        <span className="text-xs text-slate-600 font-semibold">{req.operatorName}</span>
+                        {isAmeta && collabBal && collabBal.totalSaldo > 0 && (
+                          <span
+                            title={`Origem: ${formatBalanceBreakdown(collabBal.items)}`}
+                            className="px-2 py-0.5 rounded-md text-[10px] font-extrabold bg-amber-100 text-amber-900 border border-amber-300 tabular-nums"
+                          >
+                            Saldo: {formatBRL(collabBal.totalSaldo)}
+                          </span>
+                        )}
+                      </div>
+                      {isAmeta && (
                         <span className="inline-block mt-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-teal-50 text-teal-700 border border-teal-200">
                           Vistoriador AMETA
                         </span>
@@ -291,8 +315,15 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       )}
                     </td>
                     <td className="py-4 px-6 font-bold text-slate-900">
-                      {req.amountRequested > 0 ? (
-                        `R$ ${req.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
+                      {req.amountRequested > 0 || (req.saldoAnteriorAbatido || 0) > 0 ? (
+                        <div>
+                          <span className="tabular-nums">{formatBRL(req.amountRequested)}</span>
+                          {(req.saldoAnteriorAbatido || 0) > 0 && (
+                            <span className="block text-[10px] font-semibold text-amber-700 mt-0.5 tabular-nums">
+                              Bruto {formatBRL(req.approvedAmountBruto || req.amountRequested + (req.saldoAnteriorAbatido || 0))} − Saldo {formatBRL(req.saldoAnteriorAbatido || 0)}
+                            </span>
+                          )}
+                        </div>
                       ) : (
                         <span className="inline-block text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
                           A definir pelo Coordenador
@@ -378,7 +409,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       </div>
                     </td>
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -564,13 +596,13 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
 
               {/* Cálculo Automático do Saldo para AMETA (somente após pagamento registrado) */}
               {detailReq.requesterRole === 'vistoria_ameta' &&
-                Boolean(detailReq.payment) &&
                 (detailReq.status === 'Pago' ||
                   detailReq.status === 'Aguardando comprovante' ||
                   detailReq.status === 'Finalizado') && (() => {
                 const reqComprovantes = comprovantes.filter(c => c.requestId === detailReq.id);
-                const totalComp = reqComprovantes.reduce((acc, c) => acc + (c.valor || (c as any).amount || 0), 0);
-                const diff = (detailReq.amountRequested || 0) - totalComp;
+                const reqBal = getAmetaRequestBalance(detailReq, comprovantes);
+                const totalComp = reqBal.totalProven;
+                const diff = reqBal.rawDiff;
                 return (
                   <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-2.5">
                     <div className="flex items-center justify-between text-xs font-bold uppercase tracking-wider text-slate-700">
@@ -586,13 +618,13 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                         <span className="text-[10px] text-slate-500 font-semibold uppercase block">Adiantado</span>
                         <span className="font-extrabold text-slate-900 text-sm">
-                          R$ {detailReq.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          {formatBRL(reqBal.advanceAmount)}
                         </span>
                       </div>
                       <div className="bg-white p-2.5 rounded-lg border border-slate-200">
                         <span className="text-[10px] text-slate-500 font-semibold uppercase block">Total Comprovado</span>
                         <span className="font-extrabold text-teal-700 text-sm">
-                          R$ {totalComp.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                          {formatBRL(totalComp)}
                         </span>
                       </div>
                       <div className={`p-2.5 rounded-lg border ${
@@ -872,6 +904,53 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                     onChange={e => setApprovedAmountInput(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-teal-500"
                   />
+
+                  {/* Cálculo ao vivo de compensação de saldo anterior para Vistoriador AMETA */}
+                  {isAmetaRequest(activeModalReq, users) && (() => {
+                    const collabBal = getCollaboratorAmetaBalance(
+                      activeModalReq.operatorId,
+                      requests,
+                      comprovantes,
+                      users,
+                      activeModalReq.operatorName
+                    );
+                    const parsedVal = parseFloat(approvedAmountInput);
+                    const approvedVal = !Number.isNaN(parsedVal) && parsedVal > 0 ? round2(parsedVal) : 0;
+                    const saldoAnterior = collabBal.totalSaldo;
+                    const valorLiquido = Math.max(0, round2(approvedVal - saldoAnterior));
+                    return (
+                      <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/70 p-3.5 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-700 font-semibold">Saldo anterior do colaborador:</span>
+                          <span className={`font-extrabold tabular-nums ${saldoAnterior > 0 ? 'text-amber-800' : 'text-slate-500'}`}>
+                            {formatBRL(saldoAnterior)}
+                          </span>
+                        </div>
+                        {saldoAnterior > 0 && collabBal.items.length > 0 && (
+                          <div className="text-[11px] text-amber-900/90 bg-white/70 border border-amber-200/80 rounded-lg px-2.5 py-1.5">
+                            <span className="font-bold">Origem:</span> {formatBalanceBreakdown(collabBal.items)}
+                          </div>
+                        )}
+                        <div className="flex items-center justify-between">
+                          <span className="text-slate-700 font-semibold">Valor aprovado:</span>
+                          <span className="font-bold text-slate-900 tabular-nums">
+                            {formatBRL(approvedVal)}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between pt-1.5 border-t border-amber-200">
+                          <span className="font-extrabold text-slate-900">Valor líquido a pagar:</span>
+                          <span className="text-sm font-black text-teal-800 tabular-nums">
+                            {formatBRL(valorLiquido)}
+                          </span>
+                        </div>
+                        {saldoAnterior > 0 && (
+                          <p className="text-[10px] text-amber-900 pt-1">
+                            Ao confirmar, as solicitações anteriores serão marcadas como compensadas e o financeiro receberá o valor líquido para pagamento.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 

@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 import { prepareUploadFile } from '../../utils/fileHelpers';
+import { formatBRL } from '../../utils/ametaBalance';
 
 type PaymentTab =
   | 'adiantamentos-externa'
@@ -175,12 +176,16 @@ export const PaymentsManagement: React.FC = () => {
 
   const handleOpenPayment = (req: AdvanceRequest) => {
     setActiveReq(req);
-    const defaultAmount =
-      req.amountRequested > 0 ? req.amountRequested : req.invoice?.amount || 0;
-    setAmountPaid(defaultAmount > 0 ? String(defaultAmount) : '');
+    const isZeroNet = req.amountRequested === 0 && (req.saldoAnteriorAbatido || 0) > 0;
+    const defaultAmount = isZeroNet
+      ? 0
+      : req.amountRequested > 0
+      ? req.amountRequested
+      : req.invoice?.amount || 0;
+    setAmountPaid(isZeroNet ? '0' : defaultAmount > 0 ? String(defaultAmount) : '');
     setDate(new Date().toISOString().substring(0, 10));
     setMethod(req.invoice?.paymentPreference === 'Depósito' ? 'Transferência Bancária' : 'PIX');
-    setTransactionId('PIX' + Math.floor(Math.random() * 1000000000));
+    setTransactionId(isZeroNet ? 'COMPENSACAO-SALDO' : 'PIX' + Math.floor(Math.random() * 1000000000));
     setReceiptUrl('');
     setReceiptData(undefined);
     setPaymentError('');
@@ -218,11 +223,13 @@ export const PaymentsManagement: React.FC = () => {
     setPaymentError('');
 
     const parsedAmount = parseFloat(amountPaid);
-    if (Number.isNaN(parsedAmount) || parsedAmount <= 0) {
+    const isZeroNetAllowed =
+      activeReq.amountRequested === 0 && (activeReq.saldoAnteriorAbatido || 0) > 0;
+    if (Number.isNaN(parsedAmount) || parsedAmount < 0 || (!isZeroNetAllowed && parsedAmount <= 0)) {
       setPaymentError('Informe um valor pago válido maior que zero.');
       return;
     }
-    if (!receiptUrl || !receiptData) {
+    if ((!isZeroNetAllowed || parsedAmount > 0) && (!receiptUrl || !receiptData)) {
       setPaymentError(
         'É obrigatório anexar o comprovante de pagamento (PDF, JPG ou PNG, até 10 MB) para registrar o pagamento.'
       );
@@ -235,8 +242,8 @@ export const PaymentsManagement: React.FC = () => {
       date,
       method,
       transactionId: transactionId.trim(),
-      receiptUrl,
-      receiptData,
+      receiptUrl: receiptUrl || undefined,
+      receiptData: receiptData || undefined,
     });
     setSubmittingPayment(false);
 
@@ -603,10 +610,28 @@ export const PaymentsManagement: React.FC = () => {
                     <div className="bg-slate-50 rounded-xl p-4 space-y-2 border border-slate-200 text-xs">
                       {isAmeta ? (
                         <>
+                          {(req.saldoAnteriorAbatido || 0) > 0 && (
+                            <div className="space-y-1 pb-2 border-b border-slate-200 text-[11px]">
+                              <div className="flex justify-between text-slate-600">
+                                <span>Valor Aprovado (Bruto):</span>
+                                <span className="font-bold tabular-nums">
+                                  {formatBRL(req.approvedAmountBruto || val + (req.saldoAnteriorAbatido || 0))}
+                                </span>
+                              </div>
+                              <div className="flex justify-between text-amber-800">
+                                <span>Saldo Anterior Abatido:</span>
+                                <span className="font-bold tabular-nums">
+                                  − {formatBRL(req.saldoAnteriorAbatido || 0)}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                           <div className="flex justify-between items-center">
-                            <span className="text-slate-600 font-semibold">Valor Aprovado:</span>
-                            <span className="font-black text-emerald-700 text-base">
-                              R$ {val.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                            <span className="text-slate-600 font-semibold">
+                              {(req.saldoAnteriorAbatido || 0) > 0 ? 'Valor Líquido a Pagar:' : 'Valor a Pagar:'}
+                            </span>
+                            <span className="font-black text-emerald-700 text-base tabular-nums">
+                              {formatBRL(val)}
                             </span>
                           </div>
                           <div className="flex items-center justify-between pt-2 border-t border-slate-200">
@@ -985,6 +1010,27 @@ export const PaymentsManagement: React.FC = () => {
               </div>
             )}
 
+            {(activeReq.saldoAnteriorAbatido || 0) > 0 && (
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 space-y-1 text-xs">
+                <div className="flex justify-between text-slate-700">
+                  <span>Valor aprovado (bruto):</span>
+                  <span className="font-bold tabular-nums">
+                    {formatBRL(activeReq.approvedAmountBruto || activeReq.amountRequested + (activeReq.saldoAnteriorAbatido || 0))}
+                  </span>
+                </div>
+                <div className="flex justify-between text-amber-800">
+                  <span>Saldo anterior abatido:</span>
+                  <span className="font-bold tabular-nums">
+                    − {formatBRL(activeReq.saldoAnteriorAbatido || 0)}
+                  </span>
+                </div>
+                <div className="flex justify-between pt-1 border-t border-amber-200 font-extrabold text-emerald-800">
+                  <span>Valor líquido a pagar:</span>
+                  <span className="tabular-nums">{formatBRL(activeReq.amountRequested)}</span>
+                </div>
+              </div>
+            )}
+
             <form onSubmit={handlePaymentSubmit} className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1">
@@ -993,7 +1039,7 @@ export const PaymentsManagement: React.FC = () => {
                 <input
                   type="number"
                   step="0.01"
-                  min="0.01"
+                  min={activeReq.amountRequested === 0 && (activeReq.saldoAnteriorAbatido || 0) > 0 ? '0' : '0.01'}
                   required
                   value={amountPaid}
                   onChange={(e) => setAmountPaid(e.target.value)}
