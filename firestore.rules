@@ -160,10 +160,26 @@ service cloud.firestore {
         data.arquivoPath is string && data.arquivoPath.size() >= 1 && data.arquivoPath.size() <= 500 &&
         (!('arquivoNome' in data) || (data.arquivoNome is string && data.arquivoNome.size() <= 250)) &&
         (!('arquivoData' in data) || (data.arquivoData is string && data.arquivoData.size() <= 900000)) &&
-        data.tipo in ['application/pdf', 'image/jpeg', 'image/png'] &&
+        data.tipo in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'] &&
         data.tamanho is number && data.tamanho > 0 && data.tamanho <= 10485760 &&
         data.criadoPorUid is string && data.criadoPorUid.size() <= 128 &&
-        data.criadoPorNome is string && data.criadoPorNome.size() >= 2 && data.criadoPorNome.size() <= 150
+        data.criadoPorNome is string && data.criadoPorNome.size() >= 2 && data.criadoPorNome.size() <= 150 &&
+        (!('reviewStatus' in data) || data.reviewStatus in ['pendente', 'aprovado', 'reprovado']) &&
+        (!('reviewComment' in data) || (data.reviewComment is string && data.reviewComment.size() <= 500)) &&
+        (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 150)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+      );
+    }
+
+    function isValidComprovanteReview(data) {
+      return (
+        'reviewStatus' in data &&
+        data.reviewStatus in ['pendente', 'aprovado', 'reprovado'] &&
+        (!('reviewComment' in data) || (data.reviewComment is string && data.reviewComment.size() <= 500)) &&
+        (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid == request.auth.uid && data.reviewedByUid.size() <= 128)) &&
+        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 150)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
       );
     }
 
@@ -276,7 +292,12 @@ service cloud.firestore {
           (!('notaId' in incoming()) || exists(/databases/$(database)/documents/notas/$(incoming().notaId))) &&
           (!('requestId' in incoming()) || exists(/databases/$(database)/documents/solicitacoes/$(incoming().requestId)))
         );
-      allow update: if false;
+      allow update: if isValidId(id) &&
+        admin() &&
+        isValidComprovanteReview(incoming()) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'reviewStatus', 'reviewComment', 'reviewedByUid', 'reviewedByName', 'reviewedAt'
+        ]);
       allow delete: if isValidId(id) && admin();
     }
 

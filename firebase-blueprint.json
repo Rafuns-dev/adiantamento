@@ -90,17 +90,19 @@
     },
     "ComprovanteServico": {
       "title": "Comprovante de Serviço",
-      "description": "Comprovante anexado pela Equipe Vistoria Ameta vinculado a uma nota existente.",
+      "description": "Comprovante anexado pela Equipe Vistoria Ameta vinculado a uma nota ou solicitação existente.",
       "type": "object",
       "properties": {
         "notaId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "prestadorId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "prestadorName": { "type": "string", "maxLength": 150 },
         "categoria": {
           "type": "string",
           "enum": ["Hospedagem", "Combustível", "Alimentação", "Almoço", "Pedágios", "Estacionamento", "Outras despesas"]
         },
         "valor": { "type": "number" },
-        "descricao": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "descricao": { "type": "string", "minLength": 1, "maxLength": 500 },
         "data": { "type": "string", "minLength": 8, "maxLength": 20 },
         "arquivoPath": { "type": "string", "minLength": 1, "maxLength": 500 },
         "arquivoNome": { "type": "string", "maxLength": 250 },
@@ -109,10 +111,15 @@
         "tamanho": { "type": "number" },
         "criadoPorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "criadoPorNome": { "type": "string", "minLength": 2, "maxLength": 150 },
-        "criadoEm": { "type": "string", "format": "date-time" }
+        "criadoEm": { "type": "string", "format": "date-time" },
+        "reviewStatus": { "type": "string", "enum": ["pendente", "aprovado", "reprovado"] },
+        "reviewComment": { "type": "string", "maxLength": 500 },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 150 },
+        "reviewedAt": { "type": "string", "maxLength": 40 }
       },
       "required": [
-        "notaId", "prestadorId", "descricao", "data", "arquivoPath",
+        "descricao", "data", "arquivoPath",
         "tipo", "tamanho", "criadoPorUid", "criadoPorNome", "criadoEm"
       ]
     },
