@@ -1,6 +1,13 @@
 import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  doc,
+  getDocFromServer,
+} from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -8,19 +15,32 @@ const app = initializeApp(firebaseConfig);
 
 /**
  * `ignoreUndefinedProperties` evita o erro "Unsupported field value: undefined" do Firestore.
- * Sem isso, qualquer objeto com um campo opcional vazio (ex.: `comment: undefined`) é recusado
- * e o dado simplesmente não é salvo.
+ * `persistentLocalCache` mantém os documentos já lidos em cache local (IndexedDB) entre abas e
+ * recarregamentos, reduzindo drasticamente o consumo diário de unidades de leitura do Firestore.
  */
 function createDb() {
   try {
     return initializeFirestore(
       app,
-      { ignoreUndefinedProperties: true },
+      {
+        ignoreUndefinedProperties: true,
+        localCache: persistentLocalCache({
+          tabManager: persistentMultipleTabManager(),
+        }),
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
-    // Já inicializado (ex.: recarga a quente do Vite) — reaproveita a instância existente.
-    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    try {
+      return initializeFirestore(
+        app,
+        { ignoreUndefinedProperties: true },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Já inicializado (ex.: recarga a quente do Vite) — reaproveita a instância existente.
+      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    }
   }
 }
 

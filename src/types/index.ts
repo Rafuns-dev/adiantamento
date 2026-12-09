@@ -67,6 +67,8 @@ export interface NotaFiscalEquipe {
   atualizadoEm: string;
 }
 
+export type ComprovanteReviewStatus = 'pendente' | 'aprovado' | 'reprovado';
+
 export interface ComprovanteServico {
   id: string;
   notaId?: string;
@@ -85,6 +87,11 @@ export interface ComprovanteServico {
   criadoPorUid: string;
   criadoPorNome: string;
   criadoEm: string;
+  reviewStatus?: ComprovanteReviewStatus;
+  reviewComment?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
 }
 
 export interface AuditoriaEntry {
@@ -138,6 +145,9 @@ export interface ExpenseItem {
   receiptData?: string;
   approved?: boolean;
   reviewComment?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
 }
 
 export interface InvoiceData {

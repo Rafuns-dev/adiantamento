@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
@@ -21,8 +21,10 @@ import {
   Receipt,
   RotateCcw,
   AlertCircle,
+  Check,
+  XCircle,
 } from 'lucide-react';
-import { AdvanceRequest } from '../../types';
+import { AdvanceRequest, ComprovanteServico, ExpenseItem } from '../../types';
 import {
   formatBalanceBreakdown,
   formatBRL,
@@ -55,12 +57,25 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     rejectRequest,
     returnRequestForAdjustment,
     authorizeInvoice,
+    reviewComprovante,
+    reviewAccountabilityExpense,
+    approveAllPendingAccountabilityExpenses,
+    resolveAuthenticatedStorageUrl,
+    logDownloadAuditoria,
     syncError,
   } = useApp();
 
   const isAuthNfTab = currentTab === 'fin-auth-nf';
 
-  const [detailReq, setDetailReq] = useState<AdvanceRequest | null>(null);
+  const [detailReqId, setDetailReqId] = useState<string | null>(null);
+  const detailReq = useMemo(
+    () => (detailReqId ? requests.find((r) => r.id === detailReqId) || null : null),
+    [requests, detailReqId]
+  );
+  const setDetailReq = (req: AdvanceRequest | null) => {
+    setDetailReqId(req ? req.id : null);
+    setReviewError('');
+  };
   const [activeModalReq, setActiveModalReq] = useState<AdvanceRequest | null>(null);
   const [rollbackReq, setRollbackReq] = useState<AdvanceRequest | null>(null);
   const [modalAction, setModalAction] = useState<'approve' | 'reject' | 'return' | 'authorize' | null>(null);
@@ -78,6 +93,154 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     fileData?: string;
     details?: Array<{ label: string; value: string }>;
   } | null>(null);
+
+  // Receipt review state inside Detail Modal (for both AMETA comprovantes & Accountability expenses)
+  const [reviewingItemId, setReviewingItemId] = useState<string | null>(null);
+  const [bulkReviewing, setBulkReviewing] = useState(false);
+  const [reviewToast, setReviewToast] = useState('');
+  const [reviewError, setReviewError] = useState('');
+  const [rejectReceiptTarget, setRejectReceiptTarget] = useState<
+    | { kind: 'comprovante'; item: ComprovanteServico }
+    | { kind: 'expense'; requestId: string; item: ExpenseItem }
+    | null
+  >(null);
+  const [rejectReceiptReason, setRejectReceiptReason] = useState('');
+  const [rejectReceiptError, setRejectReceiptError] = useState('');
+
+  const showReviewToast = (msg: string) => {
+    setReviewToast(msg);
+    setTimeout(() => setReviewToast(''), 3200);
+  };
+
+  const handleViewComprovanteDoc = async (comp: ComprovanteServico) => {
+    let data = comp.arquivoData;
+    if (!data && comp.arquivoPath && !comp.arquivoPath.startsWith('inline/')) {
+      const authUrl = await resolveAuthenticatedStorageUrl(comp.arquivoPath);
+      if (authUrl) data = authUrl;
+    }
+    await logDownloadAuditoria(
+      'comprovante',
+      comp.id,
+      `Visualização do comprovante ${comp.arquivoNome || comp.arquivoPath}`
+    );
+    const details: Array<{ label: string; value: string }> = [
+      { label: 'Categoria', value: comp.categoria || 'Comprovante de Serviço' },
+      { label: 'Data', value: new Date(comp.data).toLocaleDateString('pt-BR') },
+      { label: 'Descrição', value: comp.descricao },
+      {
+        label: 'Valor',
+        value: comp.valor !== undefined ? formatBRL(comp.valor) : 'Não informado',
+      },
+      {
+        label: 'Conferência',
+        value:
+          comp.reviewStatus === 'aprovado'
+            ? 'Aprovado'
+            : comp.reviewStatus === 'reprovado'
+            ? 'Reprovado (desconsiderado)'
+            : 'Aguardando conferência',
+      },
+    ];
+    if (comp.reviewedByName) details.push({ label: 'Conferido por', value: comp.reviewedByName });
+    if (comp.reviewStatus === 'reprovado' && comp.reviewComment) {
+      details.push({ label: 'Motivo da reprovação', value: comp.reviewComment });
+    }
+    setViewingDoc({
+      title: `Comprovante: ${comp.categoria || comp.arquivoNome || 'Arquivo'}`,
+      fileName: comp.arquivoNome || comp.arquivoPath,
+      fileData: data,
+      details,
+    });
+  };
+
+  const handleApproveComprovanteItem = async (comp: ComprovanteServico) => {
+    if (reviewingItemId || bulkReviewing) return;
+    setReviewError('');
+    setReviewingItemId(comp.id);
+    const ok = await reviewComprovante(comp.id, 'aprovado');
+    setReviewingItemId(null);
+    if (!ok) {
+      setReviewError(syncError || 'Não foi possível aprovar o comprovante.');
+      return;
+    }
+    showReviewToast(`Comprovante "${comp.categoria || comp.descricao}" aprovado.`);
+  };
+
+  const handleApproveAllComprovantes = async (list: ComprovanteServico[]) => {
+    if (reviewingItemId || bulkReviewing) return;
+    const pending = list.filter((c) => !c.reviewStatus || c.reviewStatus === 'pendente');
+    if (pending.length === 0) return;
+    setReviewError('');
+    setBulkReviewing(true);
+    let okCount = 0;
+    for (const c of pending) {
+      const ok = await reviewComprovante(c.id, 'aprovado');
+      if (ok) okCount += 1;
+    }
+    setBulkReviewing(false);
+    if (okCount < pending.length) {
+      setReviewError(syncError || `${okCount} de ${pending.length} comprovante(s) aprovado(s).`);
+      return;
+    }
+    showReviewToast(`${okCount} comprovante(s) aprovado(s) com sucesso!`);
+  };
+
+  const handleApproveExpenseItem = async (requestId: string, exp: ExpenseItem) => {
+    if (reviewingItemId || bulkReviewing) return;
+    setReviewError('');
+    setReviewingItemId(exp.id);
+    const ok = await reviewAccountabilityExpense(requestId, exp.id, true);
+    setReviewingItemId(null);
+    if (!ok) {
+      setReviewError(syncError || 'Não foi possível aprovar a despesa.');
+      return;
+    }
+    showReviewToast(`Comprovante "${exp.category}" aprovado.`);
+  };
+
+  const handleApproveAllExpenses = async (requestId: string, count: number) => {
+    if (reviewingItemId || bulkReviewing || count === 0) return;
+    setReviewError('');
+    setBulkReviewing(true);
+    const ok = await approveAllPendingAccountabilityExpenses(requestId);
+    setBulkReviewing(false);
+    if (!ok) {
+      setReviewError(syncError || 'Não foi possível aprovar os comprovantes pendentes.');
+      return;
+    }
+    showReviewToast(`${count} comprovante(s) aprovado(s) com sucesso!`);
+  };
+
+  const handleConfirmRejectReceipt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectReceiptTarget || reviewingItemId) return;
+    const trimmed = rejectReceiptReason.trim();
+    if (!trimmed) {
+      setRejectReceiptError('Informe o motivo da reprovação.');
+      return;
+    }
+    setRejectReceiptError('');
+    setReviewError('');
+    const targetId = rejectReceiptTarget.item.id;
+    setReviewingItemId(targetId);
+    const ok =
+      rejectReceiptTarget.kind === 'comprovante'
+        ? await reviewComprovante(targetId, 'reprovado', trimmed)
+        : await reviewAccountabilityExpense(
+            rejectReceiptTarget.requestId,
+            targetId,
+            false,
+            trimmed
+          );
+    setReviewingItemId(null);
+    if (!ok) {
+      setRejectReceiptError(syncError || 'Não foi possível reprovar o comprovante.');
+      return;
+    }
+    setRejectReceiptTarget(null);
+    setRejectReceiptReason('');
+    showReviewToast('Comprovante reprovado e colaborador notificado.');
+  };
 
   const uniqueNames = Array.from(new Set(requests.map(r => r.operatorName))).sort((a, b) =>
     a.localeCompare(b, 'pt-BR')
@@ -370,7 +533,12 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                         )}
 
                         {req.requesterRole === 'vistoria_ameta' &&
-                          Boolean(req.payment) &&
+                          Boolean(
+                            req.payment ||
+                              req.advanceReceiptUrl ||
+                              req.advancePaidDate ||
+                              comprovantes.some((c) => c.requestId === req.id)
+                          ) &&
                           (req.status === 'Pago' ||
                             req.status === 'Aguardando comprovante' ||
                             req.status === 'Finalizado') && (
@@ -594,12 +762,27 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 </div>
               )}
 
+              {reviewToast && (
+                <div className="bg-teal-50 border border-teal-200 text-teal-800 p-3 rounded-xl flex items-center gap-2 text-xs font-bold">
+                  <CheckCircle2 className="w-4 h-4 text-teal-600 shrink-0" />
+                  <span>{reviewToast}</span>
+                </div>
+              )}
+
+              {reviewError && (
+                <div className="bg-red-50 border border-red-200 text-red-700 p-3 rounded-xl flex items-center gap-2 text-xs font-semibold">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{reviewError}</span>
+                </div>
+              )}
+
               {/* Cálculo Automático do Saldo para AMETA (somente após pagamento registrado) */}
               {detailReq.requesterRole === 'vistoria_ameta' &&
                 (detailReq.status === 'Pago' ||
                   detailReq.status === 'Aguardando comprovante' ||
                   detailReq.status === 'Finalizado') && (() => {
                 const reqComprovantes = comprovantes.filter(c => c.requestId === detailReq.id);
+                const validCount = reqComprovantes.filter(c => c.reviewStatus !== 'reprovado').length;
                 const reqBal = getAmetaRequestBalance(detailReq, comprovantes);
                 const totalComp = reqBal.totalProven;
                 const diff = reqBal.rawDiff;
@@ -611,7 +794,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                         Cálculo Automático do Saldo (AMETA)
                       </span>
                       <span className="text-[11px] font-semibold text-slate-500 lowercase">
-                        {reqComprovantes.length} comprovante(s)
+                        {validCount} comprovante(s) válido(s)
                       </span>
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
@@ -653,6 +836,395 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                         )}
                       </div>
                     )}
+                  </div>
+                );
+              })()}
+
+              {/* Lista e Conferência de Comprovantes Anexados (AMETA / solicitações com comprovantes) */}
+              {(() => {
+                const reqComps = comprovantes.filter((c) => c.requestId === detailReq.id);
+                if (reqComps.length === 0) return null;
+                const approvedCnt = reqComps.filter((c) => c.reviewStatus === 'aprovado').length;
+                const rejectedCnt = reqComps.filter((c) => c.reviewStatus === 'reprovado').length;
+                const pendingCnt = reqComps.filter(
+                  (c) => !c.reviewStatus || c.reviewStatus === 'pendente'
+                ).length;
+
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900 text-xs block">
+                          Comprovantes Anexados ({reqComps.length})
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px] font-semibold mt-0.5 flex-wrap">
+                          {approvedCnt > 0 && (
+                            <span className="text-emerald-700">
+                              {approvedCnt} aprovado{approvedCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {pendingCnt > 0 && (
+                            <span className="text-slate-500">
+                              {approvedCnt > 0 ? '· ' : ''}
+                              {pendingCnt} pendente{pendingCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {rejectedCnt > 0 && (
+                            <span className="text-red-600">
+                              {approvedCnt > 0 || pendingCnt > 0 ? '· ' : ''}
+                              {rejectedCnt} reprovado{rejectedCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {pendingCnt > 0 && (
+                        <button
+                          type="button"
+                          disabled={bulkReviewing || Boolean(reviewingItemId)}
+                          onClick={() => handleApproveAllComprovantes(reqComps)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>
+                            {bulkReviewing ? 'Aprovando...' : `Aprovar pendentes (${pendingCnt})`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50/70 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200">
+                            <th className="py-2.5 px-3">Categoria</th>
+                            <th className="py-2.5 px-3">Data</th>
+                            <th className="py-2.5 px-3">Descrição</th>
+                            <th className="py-2.5 px-3">Valor</th>
+                            <th className="py-2.5 px-3 text-right">Conferência</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {reqComps.map((comp) => {
+                            const isApproved = comp.reviewStatus === 'aprovado';
+                            const isRejected = comp.reviewStatus === 'reprovado';
+                            const isBusy = reviewingItemId === comp.id || bulkReviewing;
+                            return (
+                              <tr
+                                key={comp.id}
+                                className={
+                                  isRejected
+                                    ? 'bg-red-50/50'
+                                    : isApproved
+                                    ? 'bg-emerald-50/30'
+                                    : ''
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-bold text-slate-800">
+                                  {comp.categoria || 'Comprovante'}
+                                  <span
+                                    className={`block text-[10px] font-bold ${
+                                      isApproved
+                                        ? 'text-emerald-700'
+                                        : isRejected
+                                        ? 'text-red-600'
+                                        : 'text-teal-700'
+                                    }`}
+                                  >
+                                    {isApproved ? 'Aprovado' : isRejected ? 'Reprovado' : 'Enviado'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600 tabular-nums whitespace-nowrap">
+                                  {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700">
+                                  <span className="block">{comp.descricao}</span>
+                                  {isRejected && comp.reviewComment && (
+                                    <span className="block mt-1 px-2 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">
+                                      Motivo: {comp.reviewComment}
+                                    </span>
+                                  )}
+                                  {isApproved && comp.reviewedByName && (
+                                    <span className="block text-[10px] text-emerald-700">
+                                      Por {comp.reviewedByName}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 font-bold tabular-nums whitespace-nowrap">
+                                  {comp.valor !== undefined ? (
+                                    isRejected ? (
+                                      <div>
+                                        <span className="line-through text-red-500">
+                                          {formatBRL(comp.valor)}
+                                        </span>
+                                        <span className="block text-[9px] text-red-600 font-semibold">
+                                          Desconsiderado
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      formatBRL(comp.valor)
+                                    )
+                                  ) : (
+                                    '-'
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleApproveComprovanteItem(comp)}
+                                      title={isApproved ? 'Comprovante aprovado' : 'Aprovar comprovante'}
+                                      className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                        isApproved
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200'
+                                      }`}
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setRejectReceiptTarget({ kind: 'comprovante', item: comp });
+                                        setRejectReceiptReason(comp.reviewComment || '');
+                                        setRejectReceiptError('');
+                                      }}
+                                      title={
+                                        isRejected
+                                          ? 'Editar motivo da reprovação'
+                                          : 'Reprovar comprovante'
+                                      }
+                                      className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                        isRejected
+                                          ? 'bg-red-600 text-white'
+                                          : 'bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200'
+                                      }`}
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleViewComprovanteDoc(comp)}
+                                      title="Visualizar comprovante"
+                                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-teal-400" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Lista e Conferência de Despesas da Prestação de Contas (Vistoriador Externo / solicitações existentes) */}
+              {detailReq.accountability && detailReq.accountability.expenses.length > 0 && (() => {
+                const exps = detailReq.accountability.expenses;
+                const approvedCnt = exps.filter((e) => e.approved === true).length;
+                const rejectedCnt = exps.filter((e) => e.approved === false).length;
+                const pendingCnt = exps.filter((e) => e.approved === undefined).length;
+                return (
+                  <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                    <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-bold text-slate-900 text-xs block">
+                          Comprovantes da Prestação de Contas ({exps.length}) • Total válido:{' '}
+                          <span className="text-teal-700">
+                            {formatBRL(detailReq.accountability.totalExpenses)}
+                          </span>
+                        </span>
+                        <div className="flex items-center gap-2 text-[11px] font-semibold mt-0.5 flex-wrap">
+                          {approvedCnt > 0 && (
+                            <span className="text-emerald-700">
+                              {approvedCnt} aprovado{approvedCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {pendingCnt > 0 && (
+                            <span className="text-slate-500">
+                              {approvedCnt > 0 ? '· ' : ''}
+                              {pendingCnt} pendente{pendingCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                          {rejectedCnt > 0 && (
+                            <span className="text-red-600">
+                              {approvedCnt > 0 || pendingCnt > 0 ? '· ' : ''}
+                              {rejectedCnt} reprovado{rejectedCnt === 1 ? '' : 's'}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      {pendingCnt > 0 && (
+                        <button
+                          type="button"
+                          disabled={bulkReviewing || Boolean(reviewingItemId)}
+                          onClick={() => handleApproveAllExpenses(detailReq.id, pendingCnt)}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>
+                            {bulkReviewing ? 'Aprovando...' : `Aprovar pendentes (${pendingCnt})`}
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead>
+                          <tr className="bg-slate-50/70 text-slate-500 uppercase text-[10px] font-bold border-b border-slate-200">
+                            <th className="py-2.5 px-3">Categoria</th>
+                            <th className="py-2.5 px-3">Data</th>
+                            <th className="py-2.5 px-3">Descrição</th>
+                            <th className="py-2.5 px-3">Valor</th>
+                            <th className="py-2.5 px-3 text-right">Conferência</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {exps.map((exp) => {
+                            const isApproved = exp.approved === true;
+                            const isRejected = exp.approved === false;
+                            const isBusy = reviewingItemId === exp.id || bulkReviewing;
+                            return (
+                              <tr
+                                key={exp.id}
+                                className={
+                                  isRejected
+                                    ? 'bg-red-50/50'
+                                    : isApproved
+                                    ? 'bg-emerald-50/30'
+                                    : ''
+                                }
+                              >
+                                <td className="py-2.5 px-3 font-bold text-slate-800">
+                                  {exp.category}
+                                  <span
+                                    className={`block text-[10px] font-bold ${
+                                      isApproved
+                                        ? 'text-emerald-700'
+                                        : isRejected
+                                        ? 'text-red-600'
+                                        : 'text-teal-700'
+                                    }`}
+                                  >
+                                    {isApproved ? 'Aprovado' : isRejected ? 'Reprovado' : 'Enviado'}
+                                  </span>
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-600 tabular-nums whitespace-nowrap">
+                                  {new Date(exp.date).toLocaleDateString('pt-BR')}
+                                </td>
+                                <td className="py-2.5 px-3 text-slate-700">
+                                  <span className="block">{exp.description}</span>
+                                  {isRejected && exp.reviewComment && (
+                                    <span className="block mt-1 px-2 py-0.5 rounded bg-red-100 text-red-800 text-[10px] font-semibold">
+                                      Motivo: {exp.reviewComment}
+                                    </span>
+                                  )}
+                                  {isApproved && exp.reviewedByName && (
+                                    <span className="block text-[10px] text-emerald-700">
+                                      Por {exp.reviewedByName}
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 font-bold tabular-nums whitespace-nowrap">
+                                  {isRejected ? (
+                                    <div>
+                                      <span className="line-through text-red-500">
+                                        {formatBRL(exp.amount)}
+                                      </span>
+                                      <span className="block text-[9px] text-red-600 font-semibold">
+                                        Desconsiderado
+                                      </span>
+                                    </div>
+                                  ) : (
+                                    formatBRL(exp.amount)
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  <div className="inline-flex items-center justify-end gap-1">
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => handleApproveExpenseItem(detailReq.id, exp)}
+                                      title={isApproved ? 'Comprovante aprovado' : 'Aprovar comprovante'}
+                                      className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                        isApproved
+                                          ? 'bg-emerald-600 text-white'
+                                          : 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200'
+                                      }`}
+                                    >
+                                      <Check className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isBusy}
+                                      onClick={() => {
+                                        setRejectReceiptTarget({
+                                          kind: 'expense',
+                                          requestId: detailReq.id,
+                                          item: exp,
+                                        });
+                                        setRejectReceiptReason(exp.reviewComment || '');
+                                        setRejectReceiptError('');
+                                      }}
+                                      title={
+                                        isRejected
+                                          ? 'Editar motivo da reprovação'
+                                          : 'Reprovar comprovante'
+                                      }
+                                      className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                        isRejected
+                                          ? 'bg-red-600 text-white'
+                                          : 'bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200'
+                                      }`}
+                                    >
+                                      <XCircle className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setViewingDoc({
+                                          title: `Comprovante: ${exp.category}`,
+                                          fileName: exp.receiptUrl || 'comprovante.pdf',
+                                          fileData: exp.receiptData,
+                                          details: [
+                                            { label: 'Categoria', value: exp.category },
+                                            {
+                                              label: 'Data',
+                                              value: new Date(exp.date).toLocaleDateString('pt-BR'),
+                                            },
+                                            { label: 'Descrição', value: exp.description },
+                                            { label: 'Valor', value: formatBRL(exp.amount) },
+                                            {
+                                              label: 'Conferência',
+                                              value: isApproved
+                                                ? 'Aprovado'
+                                                : isRejected
+                                                ? 'Reprovado (desconsiderado)'
+                                                : 'Aguardando conferência',
+                                            },
+                                            ...(isRejected && exp.reviewComment
+                                              ? [{ label: 'Motivo', value: exp.reviewComment }]
+                                              : []),
+                                          ],
+                                        })
+                                      }
+                                      title="Visualizar comprovante"
+                                      className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-teal-400" />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
                 );
               })()}
@@ -767,7 +1339,12 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                 )}
 
                 {detailReq.requesterRole === 'vistoria_ameta' &&
-                  Boolean(detailReq.payment) &&
+                  Boolean(
+                    detailReq.payment ||
+                      detailReq.advanceReceiptUrl ||
+                      detailReq.advancePaidDate ||
+                      comprovantes.some((c) => c.requestId === detailReq.id)
+                  ) &&
                   (detailReq.status === 'Pago' ||
                     detailReq.status === 'Aguardando comprovante' ||
                     detailReq.status === 'Finalizado') && (
@@ -1000,6 +1577,111 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {/* Modal Reprovar Comprovante */}
+      {rejectReceiptTarget && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleConfirmRejectReceipt}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-base">
+                    Reprovar Comprovante
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    O valor será desconsiderado do total comprovado e o colaborador será notificado.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectReceiptTarget(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">
+                  {rejectReceiptTarget.kind === 'comprovante'
+                    ? rejectReceiptTarget.item.categoria || 'Comprovante'
+                    : rejectReceiptTarget.item.category}
+                </span>
+                <span className="font-extrabold text-slate-900 tabular-nums">
+                  {rejectReceiptTarget.kind === 'comprovante'
+                    ? rejectReceiptTarget.item.valor !== undefined
+                      ? formatBRL(rejectReceiptTarget.item.valor)
+                      : '-'
+                    : formatBRL(rejectReceiptTarget.item.amount)}
+                </span>
+              </div>
+              <p className="text-slate-700">
+                {rejectReceiptTarget.kind === 'comprovante'
+                  ? rejectReceiptTarget.item.descricao
+                  : rejectReceiptTarget.item.description}
+              </p>
+            </div>
+
+            {rejectReceiptError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center gap-2 text-xs font-semibold">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{rejectReceiptError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5 text-[11px]">
+                Motivo da reprovação <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                autoFocus
+                required
+                placeholder="Ex: Imagem ilegível, valor diverge da nota fiscal ou despesa fora da política..."
+                value={rejectReceiptReason}
+                onChange={(e) => {
+                  setRejectReceiptReason(e.target.value);
+                  if (rejectReceiptError) setRejectReceiptError('');
+                }}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+              <div className="text-right text-[10px] text-slate-400 mt-1 tabular-nums">
+                {rejectReceiptReason.length}/500
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={Boolean(reviewingItemId)}
+                onClick={() => setRejectReceiptTarget(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(reviewingItemId)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>
+                  {reviewingItemId ? 'Reprovando...' : 'Confirmar Reprovação'}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -1,0 +1,336 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Regra padrão de bloqueio global
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==================== FUNÇÕES AUXILIARES ====================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function temPerfil() {
+      return isSignedIn() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+
+    function perfil() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function ativo() {
+      return temPerfil() && perfil().ativo == true;
+    }
+
+    // Admin usado conjuntamente por Financeiro e Coordenação
+    function admin() {
+      return (ativo() && perfil().role in ['admin', 'financeiro']) ||
+        (isSignedIn() && request.auth.token.email == 'blabluki@gmail.com' && request.auth.token.email_verified == true);
+    }
+
+    function equipe() {
+      return ativo() && (perfil().role == 'admin' || perfil().role == 'operador' || perfil().role == 'financeiro');
+    }
+
+    function eNota() {
+      return ativo() && perfil().role == 'vistoria_nota';
+    }
+
+    // Vistoriador AMETA – Comprovantes
+    function eComp() {
+      return ativo() && perfil().role == 'vistoria_ameta';
+    }
+
+    function interno() {
+      return admin() || equipe() || eNota() || eComp();
+    }
+
+    function acessoFluxoEquipes() {
+      return admin() || eNota() || eComp();
+    }
+
+    // ==================== VALIDADORES DE SCHEMA ====================
+    function isValidUsuario(data) {
+      return data.keys().hasAll(['uid', 'name', 'email', 'role', 'ativo']) &&
+        data.keys().hasOnly(['uid', 'name', 'email', 'cpfCnpj', 'phone', 'role', 'ativo', 'isFirstLogin', 'createdAt']) &&
+        data.uid is string && data.uid.size() <= 128 &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 150 &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 180 &&
+        data.role in ['admin', 'operador', 'financeiro', 'vistoria_nota', 'vistoria_ameta'] &&
+        data.ativo is bool &&
+        (!('cpfCnpj' in data) || (data.cpfCnpj is string && data.cpfCnpj.size() <= 30)) &&
+        (!('phone' in data) || (data.phone is string && data.phone.size() <= 30)) &&
+        (!('isFirstLogin' in data) || data.isFirstLogin is bool) &&
+        (!('createdAt' in data) || (data.createdAt is string && data.createdAt.size() <= 40));
+    }
+
+    // Validação estrita dos EXATOS 16 campos do formulário público + metadados de sistema
+    function isValidCadastroPublicoCreate(data) {
+      return data.keys().hasAll([
+          'nome', 'cpf', 'rg', 'dataNascimento', 'filiacaoMae', 'filiacaoPai',
+          'funcao', 'empresa', 'cnpj', 'telefone', 'email', 'cep',
+          'endereco', 'cidadeUf', 'dadosBancarios', 'chavePix',
+          'status', 'criadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'nome', 'cpf', 'rg', 'dataNascimento', 'filiacaoMae', 'filiacaoPai',
+          'funcao', 'empresa', 'cnpj', 'telefone', 'email', 'cep',
+          'endereco', 'cidadeUf', 'dadosBancarios', 'chavePix',
+          'status', 'criadoEm'
+        ]) &&
+        data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 150 &&
+        data.cpf is string && data.cpf.size() >= 11 && data.cpf.size() <= 20 &&
+        data.rg is string && data.rg.size() >= 4 && data.rg.size() <= 30 &&
+        data.dataNascimento is string && data.dataNascimento.size() >= 8 && data.dataNascimento.size() <= 20 &&
+        data.filiacaoMae is string && data.filiacaoMae.size() >= 2 && data.filiacaoMae.size() <= 150 &&
+        data.filiacaoPai is string && data.filiacaoPai.size() <= 150 &&
+        data.funcao is string && data.funcao.size() >= 2 && data.funcao.size() <= 120 &&
+        data.empresa is string && data.empresa.size() >= 2 && data.empresa.size() <= 180 &&
+        data.cnpj is string && data.cnpj.size() >= 14 && data.cnpj.size() <= 25 &&
+        data.telefone is string && data.telefone.size() >= 8 && data.telefone.size() <= 30 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 180 &&
+        data.cep is string && data.cep.size() >= 8 && data.cep.size() <= 15 &&
+        data.endereco is string && data.endereco.size() >= 4 && data.endereco.size() <= 250 &&
+        data.cidadeUf is string && data.cidadeUf.size() >= 3 && data.cidadeUf.size() <= 100 &&
+        data.dadosBancarios is string && data.dadosBancarios.size() >= 4 && data.dadosBancarios.size() <= 200 &&
+        data.chavePix is string && data.chavePix.size() >= 3 && data.chavePix.size() <= 150 &&
+        data.status == 'Pendente' &&
+        data.criadoEm == request.time;
+    }
+
+    function isValidCadastroUpdate(data) {
+      return data.status in ['Pendente', 'Em andamento', 'Concluído'] &&
+        data.nome is string && data.nome.size() >= 2 && data.nome.size() <= 150 &&
+        (!('concluidoPorUid' in data) || (data.concluidoPorUid is string && data.concluidoPorUid.size() <= 128)) &&
+        (!('concluidoPorNome' in data) || (data.concluidoPorNome is string && data.concluidoPorNome.size() <= 150));
+    }
+
+    function isValidNota(data) {
+      return data.keys().hasAll([
+          'prestadorId', 'prestadorNome', 'prestadorCnpj', 'numero', 'dataEmissao',
+          'valor', 'descricao', 'status', 'criadoPorUid', 'criadoPorNome', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'prestadorId', 'prestadorNome', 'prestadorCnpj', 'prestadorEmpresa', 'prestadorFuncao',
+          'numero', 'dataEmissao', 'valor', 'descricao', 'observacoes',
+          'arquivoPath', 'arquivoNome', 'arquivoData', 'status', 'criadoPorUid', 'criadoPorNome', 'criadoEm', 'atualizadoEm'
+        ]) &&
+        isValidId(data.prestadorId) &&
+        data.prestadorNome is string && data.prestadorNome.size() >= 2 && data.prestadorNome.size() <= 150 &&
+        data.prestadorCnpj is string && data.prestadorCnpj.size() >= 14 && data.prestadorCnpj.size() <= 25 &&
+        data.numero is string && data.numero.size() >= 1 && data.numero.size() <= 60 &&
+        data.dataEmissao is string && data.dataEmissao.size() >= 8 && data.dataEmissao.size() <= 20 &&
+        data.valor is number && data.valor > 0 &&
+        data.descricao is string && data.descricao.size() >= 3 && data.descricao.size() <= 1000 &&
+        (!('observacoes' in data) || (data.observacoes is string && data.observacoes.size() <= 1000)) &&
+        (!('prestadorEmpresa' in data) || (data.prestadorEmpresa is string && data.prestadorEmpresa.size() <= 180)) &&
+        (!('prestadorFuncao' in data) || (data.prestadorFuncao is string && data.prestadorFuncao.size() <= 120)) &&
+        (!('arquivoPath' in data) || (data.arquivoPath is string && data.arquivoPath.size() <= 500)) &&
+        (!('arquivoNome' in data) || (data.arquivoNome is string && data.arquivoNome.size() <= 250)) &&
+        (!('arquivoData' in data) || (data.arquivoData is string && data.arquivoData.size() <= 900000)) &&
+        data.status in ['Emitida', 'Aguardando comprovante', 'Comprovada'] &&
+        data.criadoPorUid is string && data.criadoPorUid.size() <= 128 &&
+        data.criadoPorNome is string && data.criadoPorNome.size() >= 2 && data.criadoPorNome.size() <= 150;
+    }
+
+    function isValidComprovante(data) {
+      return (
+        (('notaId' in data && isValidId(data.notaId)) || ('requestId' in data && isValidId(data.requestId))) &&
+        (!('notaId' in data) || isValidId(data.notaId)) &&
+        (!('requestId' in data) || isValidId(data.requestId)) &&
+        (!('prestadorId' in data) || isValidId(data.prestadorId)) &&
+        (!('prestadorName' in data) || (data.prestadorName is string && data.prestadorName.size() <= 150)) &&
+        (!('categoria' in data) || data.categoria in ['Hospedagem', 'Combustível', 'Alimentação', 'Almoço', 'Pedágios', 'Estacionamento', 'Outras despesas']) &&
+        (!('valor' in data) || (data.valor is number && data.valor >= 0)) &&
+        data.descricao is string && data.descricao.size() >= 1 && data.descricao.size() <= 500 &&
+        data.data is string && data.data.size() >= 8 && data.data.size() <= 20 &&
+        data.arquivoPath is string && data.arquivoPath.size() >= 1 && data.arquivoPath.size() <= 500 &&
+        (!('arquivoNome' in data) || (data.arquivoNome is string && data.arquivoNome.size() <= 250)) &&
+        (!('arquivoData' in data) || (data.arquivoData is string && data.arquivoData.size() <= 900000)) &&
+        data.tipo in ['application/pdf', 'image/jpeg', 'image/png'] &&
+        data.tamanho is number && data.tamanho > 0 && data.tamanho <= 10485760 &&
+        data.criadoPorUid is string && data.criadoPorUid.size() <= 128 &&
+        data.criadoPorNome is string && data.criadoPorNome.size() >= 2 && data.criadoPorNome.size() <= 150 &&
+        (!('reviewStatus' in data) || data.reviewStatus in ['pendente', 'aprovado', 'reprovado']) &&
+        (!('reviewComment' in data) || (data.reviewComment is string && data.reviewComment.size() <= 500)) &&
+        (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+        (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 150)) &&
+        (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
+      );
+    }
+
+    function isValidAuditoria(data) {
+      return data.keys().hasAll(['acao', 'entidade', 'entidadeId', 'autorUid', 'autorNome', 'autorRole', 'criadoEm']) &&
+        data.keys().hasOnly(['acao', 'entidade', 'entidadeId', 'detalhes', 'autorUid', 'autorNome', 'autorRole', 'criadoEm']) &&
+        data.acao is string && data.acao.size() >= 2 && data.acao.size() <= 120 &&
+        data.entidade in ['cadastro', 'nota', 'comprovante', 'usuario', 'solicitacao'] &&
+        data.entidadeId is string && data.entidadeId.size() >= 1 && data.entidadeId.size() <= 128 &&
+        (!('detalhes' in data) || (data.detalhes is string && data.detalhes.size() <= 1000)) &&
+        data.autorUid is string && data.autorUid == request.auth.uid &&
+        data.autorNome is string && data.autorNome.size() >= 2 && data.autorNome.size() <= 150 &&
+        data.autorRole is string && data.autorRole.size() <= 50 &&
+        data.criadoEm == request.time;
+    }
+
+    function isValidNotificacao(data) {
+      return data.keys().hasAll([
+          'title', 'message', 'date', 'recipientUid', 'recipientRoles', 'readBy', 'senderUid', 'criadoEm'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'message', 'date', 'recipientUid', 'recipientRoles', 'readBy', 'senderUid', 'criadoEm'
+        ]) &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
+        data.message is string && data.message.size() >= 2 && data.message.size() <= 500 &&
+        data.date is string && data.date.size() >= 8 && data.date.size() <= 40 &&
+        data.recipientUid is string && data.recipientUid.size() <= 128 &&
+        data.recipientRoles is list && data.recipientRoles.size() <= 5 &&
+        data.recipientRoles.hasOnly(['admin', 'operador', 'financeiro', 'vistoria_nota', 'vistoria_ameta']) &&
+        (data.recipientUid.size() > 0 || data.recipientRoles.size() > 0) &&
+        data.readBy is list && data.readBy.size() <= 50 &&
+        (data.readBy.size() == 0 || data.readBy[0] is string) &&
+        data.senderUid is string && data.senderUid.size() >= 1 && data.senderUid.size() <= 128;
+    }
+
+    function isNotifRecipient(data) {
+      return data.recipientUid == request.auth.uid ||
+        (ativo() && perfil().role in data.recipientRoles) ||
+        (isSignedIn() && request.auth.token.email == 'blabluki@gmail.com' && request.auth.token.email_verified == true && 'admin' in data.recipientRoles);
+    }
+
+    // ==================== COLEÇÕES ====================
+
+    match /usuarios/{uid} {
+      allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || admin());
+      allow list: if admin();
+      allow create: if isValidId(uid) && admin() && isValidUsuario(incoming());
+      allow update: if isValidId(uid) && isValidUsuario(incoming()) && (
+        admin() ||
+        (request.auth.uid == uid &&
+         incoming().diff(existing()).affectedKeys().hasOnly(['isFirstLogin']) &&
+         incoming().role == existing().role &&
+         incoming().ativo == existing().ativo)
+      );
+      allow delete: if isValidId(uid) && admin();
+    }
+
+    match /solicitacoes/{id} {
+      allow get: if isValidId(id) && interno();
+      allow list: if interno();
+      allow create: if isValidId(id) && interno();
+      allow update: if isValidId(id) && interno();
+      allow delete: if isValidId(id) && admin();
+    }
+
+    // cadastros: formulário público cria com exatos 16 campos; leitura por acessoFluxoEquipes(); update e delete apenas admin() (Financeiro & Coordenação)
+    match /cadastros/{id} {
+      allow get: if isValidId(id) && acessoFluxoEquipes();
+      allow list: if acessoFluxoEquipes();
+      allow create: if isValidId(id) && isValidCadastroPublicoCreate(incoming());
+      allow update: if isValidId(id) && admin() && isValidCadastroUpdate(incoming()) &&
+        incoming().criadoEm == existing().criadoEm;
+      allow delete: if isValidId(id) && admin();
+    }
+
+    match /notas/{id} {
+      allow get: if isValidId(id) && acessoFluxoEquipes();
+      allow list: if acessoFluxoEquipes();
+      allow create: if isValidId(id) && (eNota() || admin()) &&
+        isValidNota(incoming()) &&
+        incoming().criadoPorUid == request.auth.uid &&
+        incoming().criadoEm == request.time &&
+        incoming().atualizadoEm == request.time &&
+        incoming().status == 'Emitida' &&
+        exists(/databases/$(database)/documents/cadastros/$(incoming().prestadorId));
+      allow update: if isValidId(id) && isValidNota(incoming()) &&
+        incoming().criadoEm == existing().criadoEm &&
+        incoming().criadoPorUid == existing().criadoPorUid &&
+        incoming().atualizadoEm == request.time && (
+          admin() ||
+          (eNota() && existing().criadoPorUid == request.auth.uid &&
+           existing().status == 'Emitida' &&
+           incoming().status in ['Emitida', 'Aguardando comprovante']) ||
+          (eComp() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'atualizadoEm']) &&
+           existing().status in ['Emitida', 'Aguardando comprovante', 'Comprovada'] &&
+           incoming().status == 'Comprovada')
+        );
+      allow delete: if isValidId(id) && admin();
+    }
+
+    match /comprovantes/{id} {
+      allow get: if isValidId(id) && acessoFluxoEquipes();
+      allow list: if acessoFluxoEquipes();
+      allow create: if isValidId(id) && (eComp() || admin()) &&
+        isValidComprovante(incoming()) &&
+        incoming().criadoPorUid == request.auth.uid &&
+        incoming().criadoEm == request.time &&
+        (
+          (!('notaId' in incoming()) || exists(/databases/$(database)/documents/notas/$(incoming().notaId))) &&
+          (!('requestId' in incoming()) || exists(/databases/$(database)/documents/solicitacoes/$(incoming().requestId)))
+        );
+      allow update: if isValidId(id) &&
+        isValidComprovante(incoming()) &&
+        admin() &&
+        incoming().criadoPorUid == existing().criadoPorUid &&
+        incoming().criadoEm == existing().criadoEm &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'reviewStatus', 'reviewComment', 'reviewedByUid', 'reviewedByName', 'reviewedAt'
+        ]);
+      allow delete: if isValidId(id) && admin();
+    }
+
+    match /auditoria/{id} {
+      allow get: if isValidId(id) && interno();
+      allow list: if interno();
+      allow create: if isValidId(id) && interno() && isValidAuditoria(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /notificacoes/{id} {
+      allow get: if isValidId(id) && interno() && isNotifRecipient(existing());
+      allow list: if interno() && isNotifRecipient(resource.data);
+      allow create: if isValidId(id) && interno() &&
+        isValidNotificacao(incoming()) &&
+        incoming().senderUid == request.auth.uid &&
+        incoming().readBy.size() == 0 &&
+        incoming().criadoEm == request.time;
+      allow update: if isValidId(id) && interno() && isNotifRecipient(existing()) &&
+        isValidNotificacao(incoming()) &&
+        incoming().title == existing().title &&
+        incoming().message == existing().message &&
+        incoming().date == existing().date &&
+        incoming().recipientUid == existing().recipientUid &&
+        incoming().recipientRoles == existing().recipientRoles &&
+        incoming().senderUid == existing().senderUid &&
+        incoming().criadoEm == existing().criadoEm &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['readBy']) &&
+        incoming().readBy.hasAll(existing().readBy) &&
+        incoming().readBy.size() <= existing().readBy.size() + 1 &&
+        request.auth.uid in incoming().readBy;
+      allow delete: if isValidId(id) && admin();
+    }
+
+    match /mail/{id} {
+      allow create: if isValidId(id) && interno();
+      allow read: if isValidId(id) && admin();
+    }
+
+    match /test/{docId} {
+      allow get: if isSignedIn();
+    }
+  }
+}

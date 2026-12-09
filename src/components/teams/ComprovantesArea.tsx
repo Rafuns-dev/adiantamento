@@ -25,6 +25,8 @@ import {
   Plus,
   Calculator,
   RotateCcw,
+  Check,
+  XCircle,
 } from 'lucide-react';
 
 interface StagedComprovanteItem {
@@ -47,6 +49,7 @@ export const ComprovantesArea: React.FC = () => {
     users,
     createComprovante,
     deleteComprovante,
+    reviewComprovante,
     finalizeActivity,
     darBaixaAmeta,
     logDownloadAuditoria,
@@ -80,6 +83,13 @@ export const ComprovantesArea: React.FC = () => {
     details: Array<{ label: string; value: string }>;
   } | null>(null);
 
+  // Review (Approve / Reject) state
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [bulkApproving, setBulkApproving] = useState(false);
+  const [rejectTargetComp, setRejectTargetComp] = useState<ComprovanteServico | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState('');
+
   if (!currentUser) return null;
 
   const isAdmin = currentUser.role === 'admin' || currentUser.role === 'financeiro';
@@ -95,8 +105,13 @@ export const ComprovantesArea: React.FC = () => {
       if (r.requestType === 'reembolso') return false;
       if (isAmetaTeam && r.operatorId !== currentUser.id) return false;
 
-      // Só entram em Comprovantes solicitações AMETA já pagas (com objeto payment registrado) ou Finalizadas
-      const hasPayment = Boolean(r.payment);
+      // Só entram em Comprovantes solicitações AMETA já pagas (incluindo registros legados já pagos ou com comprovantes anexados) ou Finalizadas
+      const hasPayment = Boolean(
+        r.payment ||
+          r.advanceReceiptUrl ||
+          r.advancePaidDate ||
+          comprovantes.some((c) => c.requestId === r.id)
+      );
       const isWaitingReceipt =
         hasPayment && (r.status === 'Pago' || r.status === 'Aguardando comprovante');
       const isFinalized = r.status === 'Finalizado';
@@ -117,7 +132,7 @@ export const ComprovantesArea: React.FC = () => {
       }
       return true;
     });
-  }, [requests, currentUser, isAmetaTeam, statusFilter, searchTerm, users]);
+  }, [requests, comprovantes, currentUser, isAmetaTeam, statusFilter, searchTerm, users]);
 
   const [selectedRequestId, setSelectedRequestId] = useState<string | null>(null);
   const selectedRequest = useMemo(
@@ -312,6 +327,23 @@ export const ComprovantesArea: React.FC = () => {
       comp.id,
       `Visualização do comprovante ${comp.arquivoNome || comp.arquivoPath}`
     );
+    const reviewDetails: Array<{ label: string; value: string }> = [
+      {
+        label: 'Conferência',
+        value:
+          comp.reviewStatus === 'aprovado'
+            ? 'Aprovado'
+            : comp.reviewStatus === 'reprovado'
+            ? 'Reprovado (desconsiderado do total)'
+            : 'Aguardando conferência',
+      },
+    ];
+    if (comp.reviewedByName) {
+      reviewDetails.push({ label: 'Conferido por', value: comp.reviewedByName });
+    }
+    if (comp.reviewStatus === 'reprovado' && comp.reviewComment) {
+      reviewDetails.push({ label: 'Motivo da reprovação', value: comp.reviewComment });
+    }
     setViewingDoc({
       title: `Comprovante: ${comp.categoria || comp.arquivoNome || 'Arquivo'}`,
       fileName: comp.arquivoNome || comp.arquivoPath,
@@ -327,6 +359,7 @@ export const ComprovantesArea: React.FC = () => {
               ? `R$ ${comp.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
               : 'Não informado',
         },
+        ...reviewDetails,
       ],
     });
   };
@@ -372,7 +405,17 @@ export const ComprovantesArea: React.FC = () => {
     : [];
   const activeComprovantes = selectedRequest ? requestComprovantes : notaComprovantes;
 
-  const totalSentAmount = activeComprovantes.reduce((acc, c) => acc + (c.valor || 0), 0);
+  const totalSentAmount = activeComprovantes
+    .filter((c) => c.reviewStatus !== 'reprovado')
+    .reduce((acc, c) => acc + (c.valor || 0), 0);
+  const totalRejectedAmount = activeComprovantes
+    .filter((c) => c.reviewStatus === 'reprovado')
+    .reduce((acc, c) => acc + (c.valor || 0), 0);
+  const approvedCount = activeComprovantes.filter((c) => c.reviewStatus === 'aprovado').length;
+  const rejectedCount = activeComprovantes.filter((c) => c.reviewStatus === 'reprovado').length;
+  const pendingCount = activeComprovantes.filter(
+    (c) => !c.reviewStatus || c.reviewStatus === 'pendente'
+  ).length;
   const totalStagedAmount = stagedItems.reduce((acc, s) => acc + s.valor, 0);
   const totalCombinedAmount = totalSentAmount + totalStagedAmount;
   const targetAmount = selectedNota
@@ -385,6 +428,70 @@ export const ComprovantesArea: React.FC = () => {
   const [baixaModalOpen, setBaixaModalOpen] = useState(false);
   const [baixaNote, setBaixaNote] = useState('');
   const [baixaSubmitting, setBaixaSubmitting] = useState(false);
+
+  const handleApproveComprovante = async (comp: ComprovanteServico) => {
+    if (!isAdmin || reviewingId || bulkApproving) return;
+    setErrorMsg('');
+    setReviewingId(comp.id);
+    const ok = await reviewComprovante(comp.id, 'aprovado');
+    setReviewingId(null);
+    if (!ok) {
+      setErrorMsg(syncError || 'Não foi possível aprovar o comprovante. Tente novamente.');
+      return;
+    }
+    showToast(`Comprovante "${comp.categoria || comp.descricao}" aprovado.`);
+  };
+
+  const handleApproveAllPending = async (list: ComprovanteServico[]) => {
+    if (!isAdmin || reviewingId || bulkApproving) return;
+    const pendingItems = list.filter((c) => !c.reviewStatus || c.reviewStatus === 'pendente');
+    if (pendingItems.length === 0) return;
+    setErrorMsg('');
+    setBulkApproving(true);
+    let successCount = 0;
+    for (const item of pendingItems) {
+      const ok = await reviewComprovante(item.id, 'aprovado');
+      if (ok) successCount += 1;
+    }
+    setBulkApproving(false);
+    if (successCount < pendingItems.length) {
+      setErrorMsg(
+        syncError ||
+          `${successCount} de ${pendingItems.length} comprovante(s) aprovado(s). Tente novamente para os restantes.`
+      );
+      return;
+    }
+    showToast(`${successCount} comprovante(s) aprovado(s) com sucesso!`);
+  };
+
+  const handleOpenRejectModal = (comp: ComprovanteServico) => {
+    if (!isAdmin || reviewingId || bulkApproving) return;
+    setRejectTargetComp(comp);
+    setRejectReason(comp.reviewComment || '');
+    setRejectError('');
+  };
+
+  const handleConfirmReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectTargetComp || reviewingId) return;
+    const trimmed = rejectReason.trim();
+    if (!trimmed) {
+      setRejectError('Informe o motivo da reprovação para orientar o colaborador.');
+      return;
+    }
+    setRejectError('');
+    setErrorMsg('');
+    setReviewingId(rejectTargetComp.id);
+    const ok = await reviewComprovante(rejectTargetComp.id, 'reprovado', trimmed);
+    setReviewingId(null);
+    if (!ok) {
+      setRejectError(syncError || 'Não foi possível reprovar o comprovante. Tente novamente.');
+      return;
+    }
+    setRejectTargetComp(null);
+    setRejectReason('');
+    showToast('Comprovante reprovado e colaborador notificado.');
+  };
 
   const handleFinalizeActivity = async () => {
     if (!selectedRequest || finalizing) return;
@@ -506,7 +613,8 @@ export const ComprovantesArea: React.FC = () => {
           ) : (
             ametaRequestsList.map((req) => {
               const reqCompList = comprovantes.filter((c) => c.requestId === req.id);
-              const countComp = reqCompList.length;
+              const countComp = reqCompList.filter((c) => c.reviewStatus !== 'reprovado').length;
+              const rejectedInReq = reqCompList.filter((c) => c.reviewStatus === 'reprovado').length;
               const reqBal = getAmetaRequestBalance(req, comprovantes);
               const totalCompVal = reqBal.totalProven;
               const advanceVal = reqBal.advanceAmount;
@@ -553,6 +661,16 @@ export const ComprovantesArea: React.FC = () => {
                       <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-indigo-50 border border-indigo-200 text-indigo-800 text-[10px] font-bold">
                         <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                         <span>Atividade finalizada • Aguardando conferência</span>
+                      </div>
+                    )}
+
+                    {rejectedInReq > 0 && (
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-red-50 border border-red-200 text-red-700 text-[10px] font-bold">
+                        <XCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {rejectedInReq}{' '}
+                          {rejectedInReq === 1 ? 'comprovante reprovado' : 'comprovantes reprovados'}
+                        </span>
                       </div>
                     )}
 
@@ -1001,15 +1119,55 @@ export const ComprovantesArea: React.FC = () => {
 
                   {/* Lançamentos / Comprovantes Table (matching Externo) */}
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                    <div className="p-5 border-b border-slate-200 flex items-center justify-between">
-                      <h4 className="font-bold text-slate-900 text-sm">
-                        Lançamentos / Comprovantes ({notaComprovantes.length + stagedItems.length})
-                      </h4>
-                      {stagedItems.length > 0 && (
-                        <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          {stagedItems.length} pendente(s) de envio
-                        </span>
-                      )}
+                    <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-1">
+                        <h4 className="font-bold text-slate-900 text-sm">
+                          Lançamentos / Comprovantes ({notaComprovantes.length + stagedItems.length})
+                        </h4>
+                        {notaComprovantes.length > 0 && (
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] font-semibold">
+                            {approvedCount > 0 && (
+                              <span className="text-emerald-700">
+                                {approvedCount} aprovado{approvedCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                            {pendingCount > 0 && (
+                              <span className="text-slate-500">
+                                {approvedCount > 0 ? '· ' : ''}
+                                {pendingCount} pendente{pendingCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                            {rejectedCount > 0 && (
+                              <span className="text-red-600">
+                                {approvedCount > 0 || pendingCount > 0 ? '· ' : ''}
+                                {rejectedCount} reprovado{rejectedCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {stagedItems.length > 0 && (
+                          <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            {stagedItems.length} pendente(s) de envio
+                          </span>
+                        )}
+                        {isAdmin && pendingCount > 0 && (
+                          <button
+                            type="button"
+                            disabled={bulkApproving || Boolean(reviewingId)}
+                            onClick={() => handleApproveAllPending(notaComprovantes)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              {bulkApproving
+                                ? 'Aprovando...'
+                                : `Aprovar pendentes (${pendingCount})`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
@@ -1071,63 +1229,169 @@ export const ComprovantesArea: React.FC = () => {
                                   </td>
                                 </tr>
                               ))}
-                              {notaComprovantes.map((comp) => (
-                                <tr key={comp.id} className="hover:bg-slate-50">
-                                  <td className="py-3 px-4 font-bold text-slate-800">
-                                    {comp.categoria || 'Comprovante'}
-                                    <span className="block text-[10px] font-semibold text-teal-700">
-                                      Enviado
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {new Date(comp.data).toLocaleDateString('pt-BR')}
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-700">
-                                    <span className="block">{comp.descricao}</span>
-                                    <span className="text-[10px] text-slate-400">
-                                      {comp.arquivoNome || comp.arquivoPath} • {comp.criadoPorNome}
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-4 font-bold text-slate-900 tabular-nums">
-                                    {comp.valor !== undefined
-                                      ? `R$ ${comp.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-                                      : '-'}
-                                  </td>
-                                  <td className="py-3 px-4 text-right">
-                                    <div className="flex items-center justify-end gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleViewComprovante(comp)}
-                                        title="Visualizar Comprovante"
-                                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
-                                      >
-                                        <Eye className="w-3.5 h-3.5 text-teal-400" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDownloadComprovante(comp)}
-                                        title="Baixar Arquivo"
-                                        className="p-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors"
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </button>
-                                      {isAdmin && (
+                              {notaComprovantes.map((comp) => {
+                                const isApproved = comp.reviewStatus === 'aprovado';
+                                const isRejected = comp.reviewStatus === 'reprovado';
+                                const isBusy = reviewingId === comp.id || bulkApproving;
+                                return (
+                                  <tr
+                                    key={comp.id}
+                                    className={
+                                      isRejected
+                                        ? 'bg-red-50/50 hover:bg-red-50/80'
+                                        : isApproved
+                                        ? 'bg-emerald-50/30 hover:bg-emerald-50/60'
+                                        : 'hover:bg-slate-50'
+                                    }
+                                  >
+                                    <td className="py-3 px-4 font-bold text-slate-800">
+                                      {comp.categoria || 'Comprovante'}
+                                      {isApproved ? (
+                                        <span
+                                          title={
+                                            comp.reviewedByName
+                                              ? `Aprovado por ${comp.reviewedByName}`
+                                              : 'Aprovado'
+                                          }
+                                          className="block text-[10px] font-bold text-emerald-700"
+                                        >
+                                          Aprovado
+                                        </span>
+                                      ) : isRejected ? (
+                                        <span className="block text-[10px] font-bold text-red-600">
+                                          Reprovado
+                                        </span>
+                                      ) : (
+                                        <span className="block text-[10px] font-semibold text-teal-700">
+                                          Enviado
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-600 tabular-nums">
+                                      {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-700">
+                                      <span className="block">{comp.descricao}</span>
+                                      <span className="text-[10px] text-slate-400">
+                                        {comp.arquivoNome || comp.arquivoPath} • {comp.criadoPorNome}
+                                      </span>
+                                      {isRejected && comp.reviewComment && (
+                                        <div className="mt-1 px-2 py-1 rounded-md bg-red-100/80 border border-red-200 text-red-800 text-[11px] font-semibold">
+                                          Motivo: {comp.reviewComment}
+                                          {comp.reviewedByName && (
+                                            <span className="font-normal text-red-600">
+                                              {' '}
+                                              ({comp.reviewedByName})
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                      {isApproved && comp.reviewedByName && (
+                                        <span className="block text-[10px] text-emerald-700 font-medium mt-0.5">
+                                          Conferido por {comp.reviewedByName}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 font-bold tabular-nums">
+                                      {comp.valor !== undefined ? (
+                                        isRejected ? (
+                                          <div>
+                                            <span className="line-through text-red-500">
+                                              R${' '}
+                                              {comp.valor.toLocaleString('pt-BR', {
+                                                minimumFractionDigits: 2,
+                                              })}
+                                            </span>
+                                            <span className="block text-[10px] font-semibold text-red-600">
+                                              Desconsiderado
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-slate-900">
+                                            R${' '}
+                                            {comp.valor.toLocaleString('pt-BR', {
+                                              minimumFractionDigits: 2,
+                                            })}
+                                          </span>
+                                        )
+                                      ) : (
+                                        '-'
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 text-right">
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        {isAdmin && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleApproveComprovante(comp)}
+                                              title={
+                                                isApproved
+                                                  ? 'Comprovante aprovado'
+                                                  : 'Aprovar comprovante'
+                                              }
+                                              className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                                isApproved
+                                                  ? 'bg-emerald-600 text-white'
+                                                  : 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200'
+                                              }`}
+                                            >
+                                              <Check className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleOpenRejectModal(comp)}
+                                              title={
+                                                isRejected
+                                                  ? 'Editar motivo da reprovação'
+                                                  : 'Reprovar comprovante'
+                                              }
+                                              className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                                isRejected
+                                                  ? 'bg-red-600 text-white'
+                                                  : 'bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200'
+                                              }`}
+                                            >
+                                              <XCircle className="w-3.5 h-3.5" />
+                                            </button>
+                                          </>
+                                        )}
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            deleteComprovante(comp.id);
-                                            showToast('Comprovante excluído pelo administrador.');
-                                          }}
-                                          title="Excluir (Admin)"
-                                          className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                          onClick={() => handleViewComprovante(comp)}
+                                          title="Visualizar Comprovante"
+                                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
                                         >
-                                          <Trash2 className="w-4 h-4" />
+                                          <Eye className="w-3.5 h-3.5 text-teal-400" />
                                         </button>
-                                      )}
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDownloadComprovante(comp)}
+                                          title="Baixar Arquivo"
+                                          className="p-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors"
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                        </button>
+                                        {isAdmin && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              deleteComprovante(comp.id);
+                                              showToast('Comprovante excluído pelo administrador.');
+                                            }}
+                                            title="Excluir (Admin)"
+                                            className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </>
                           )}
                         </tbody>
@@ -1161,6 +1425,17 @@ export const ComprovantesArea: React.FC = () => {
                           })}
                         </span>
                       </div>
+
+                      {rejectedCount > 0 && (
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-red-400">
+                            Reprovados ({rejectedCount}, desconsiderados):
+                          </span>
+                          <span className="font-bold text-red-400 line-through tabular-nums">
+                            {formatBRL(totalRejectedAmount)}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="pt-4 border-t border-slate-800">
                         <span className="text-slate-400 text-xs block mb-1">
@@ -1575,16 +1850,62 @@ export const ComprovantesArea: React.FC = () => {
 
                   {/* Comprovantes Table */}
                   <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden">
-                    <div className="p-5 border-b border-slate-200 flex items-center justify-between">
-                      <h4 className="font-bold text-slate-900 text-sm">
-                        Comprovantes Anexados ({requestComprovantes.length + stagedItems.length})
-                      </h4>
-                      {stagedItems.length > 0 && (
-                        <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                          {stagedItems.length} pendente(s) de envio
-                        </span>
-                      )}
+                    <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                      <div className="space-y-1">
+                        <h4 className="font-bold text-slate-900 text-sm">
+                          Comprovantes Anexados ({requestComprovantes.length + stagedItems.length})
+                        </h4>
+                        {requestComprovantes.length > 0 && (
+                          <div className="flex items-center gap-2 flex-wrap text-[11px] font-semibold">
+                            {approvedCount > 0 && (
+                              <span className="text-emerald-700">
+                                {approvedCount} aprovado{approvedCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                            {pendingCount > 0 && (
+                              <span className="text-slate-500">
+                                {approvedCount > 0 ? '· ' : ''}
+                                {pendingCount} pendente{pendingCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                            {rejectedCount > 0 && (
+                              <span className="text-red-600">
+                                {approvedCount > 0 || pendingCount > 0 ? '· ' : ''}
+                                {rejectedCount} reprovado{rejectedCount === 1 ? '' : 's'}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        {stagedItems.length > 0 && (
+                          <span className="px-2.5 py-1 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            {stagedItems.length} pendente(s) de envio
+                          </span>
+                        )}
+                        {isAdmin && pendingCount > 0 && (
+                          <button
+                            type="button"
+                            disabled={bulkApproving || Boolean(reviewingId)}
+                            onClick={() => handleApproveAllPending(requestComprovantes)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-[11px] font-bold flex items-center gap-1.5 transition-colors"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>
+                              {bulkApproving
+                                ? 'Aprovando...'
+                                : `Aprovar pendentes (${pendingCount})`}
+                            </span>
+                          </button>
+                        )}
+                      </div>
                     </div>
+                    {selectedRequest.status === 'Finalizado' && errorMsg && (
+                      <div className="mx-5 mt-4 p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center gap-2 font-semibold">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{errorMsg}</span>
+                      </div>
+                    )}
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
                         <thead>
@@ -1645,63 +1966,169 @@ export const ComprovantesArea: React.FC = () => {
                                   </td>
                                 </tr>
                               ))}
-                              {requestComprovantes.map((comp) => (
-                                <tr key={comp.id} className="hover:bg-slate-50">
-                                  <td className="py-3 px-4 font-bold text-slate-800">
-                                    {comp.categoria || 'Comprovante'}
-                                    <span className="block text-[10px] font-semibold text-teal-700">
-                                      Enviado
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {new Date(comp.data).toLocaleDateString('pt-BR')}
-                                  </td>
-                                  <td className="py-3 px-4 text-slate-700">
-                                    <span className="block">{comp.descricao}</span>
-                                    <span className="text-[10px] text-slate-400">
-                                      {comp.arquivoNome || comp.arquivoPath} • {comp.criadoPorNome}
-                                    </span>
-                                  </td>
-                                  <td className="py-3 px-4 font-bold text-slate-900 tabular-nums">
-                                    {comp.valor !== undefined
-                                      ? `R$ ${comp.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}`
-                                      : '-'}
-                                  </td>
-                                  <td className="py-3 px-4 text-right">
-                                    <div className="flex items-center justify-end gap-1.5">
-                                      <button
-                                        type="button"
-                                        onClick={() => handleViewComprovante(comp)}
-                                        title="Visualizar Comprovante"
-                                        className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
-                                      >
-                                        <Eye className="w-3.5 h-3.5 text-teal-400" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDownloadComprovante(comp)}
-                                        title="Baixar Arquivo"
-                                        className="p-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors"
-                                      >
-                                        <Download className="w-3.5 h-3.5" />
-                                      </button>
-                                      {isAdmin && (
+                              {requestComprovantes.map((comp) => {
+                                const isApproved = comp.reviewStatus === 'aprovado';
+                                const isRejected = comp.reviewStatus === 'reprovado';
+                                const isBusy = reviewingId === comp.id || bulkApproving;
+                                return (
+                                  <tr
+                                    key={comp.id}
+                                    className={
+                                      isRejected
+                                        ? 'bg-red-50/50 hover:bg-red-50/80'
+                                        : isApproved
+                                        ? 'bg-emerald-50/30 hover:bg-emerald-50/60'
+                                        : 'hover:bg-slate-50'
+                                    }
+                                  >
+                                    <td className="py-3 px-4 font-bold text-slate-800">
+                                      {comp.categoria || 'Comprovante'}
+                                      {isApproved ? (
+                                        <span
+                                          title={
+                                            comp.reviewedByName
+                                              ? `Aprovado por ${comp.reviewedByName}`
+                                              : 'Aprovado'
+                                          }
+                                          className="block text-[10px] font-bold text-emerald-700"
+                                        >
+                                          Aprovado
+                                        </span>
+                                      ) : isRejected ? (
+                                        <span className="block text-[10px] font-bold text-red-600">
+                                          Reprovado
+                                        </span>
+                                      ) : (
+                                        <span className="block text-[10px] font-semibold text-teal-700">
+                                          Enviado
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-600 tabular-nums">
+                                      {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                    </td>
+                                    <td className="py-3 px-4 text-slate-700">
+                                      <span className="block">{comp.descricao}</span>
+                                      <span className="text-[10px] text-slate-400">
+                                        {comp.arquivoNome || comp.arquivoPath} • {comp.criadoPorNome}
+                                      </span>
+                                      {isRejected && comp.reviewComment && (
+                                        <div className="mt-1 px-2 py-1 rounded-md bg-red-100/80 border border-red-200 text-red-800 text-[11px] font-semibold">
+                                          Motivo: {comp.reviewComment}
+                                          {comp.reviewedByName && (
+                                            <span className="font-normal text-red-600">
+                                              {' '}
+                                              ({comp.reviewedByName})
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                      {isApproved && comp.reviewedByName && (
+                                        <span className="block text-[10px] text-emerald-700 font-medium mt-0.5">
+                                          Conferido por {comp.reviewedByName}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 font-bold tabular-nums">
+                                      {comp.valor !== undefined ? (
+                                        isRejected ? (
+                                          <div>
+                                            <span className="line-through text-red-500">
+                                              R${' '}
+                                              {comp.valor.toLocaleString('pt-BR', {
+                                                minimumFractionDigits: 2,
+                                              })}
+                                            </span>
+                                            <span className="block text-[10px] font-semibold text-red-600">
+                                              Desconsiderado
+                                            </span>
+                                          </div>
+                                        ) : (
+                                          <span className="text-slate-900">
+                                            R${' '}
+                                            {comp.valor.toLocaleString('pt-BR', {
+                                              minimumFractionDigits: 2,
+                                            })}
+                                          </span>
+                                        )
+                                      ) : (
+                                        '-'
+                                      )}
+                                    </td>
+                                    <td className="py-3 px-4 text-right">
+                                      <div className="flex items-center justify-end gap-1.5">
+                                        {isAdmin && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleApproveComprovante(comp)}
+                                              title={
+                                                isApproved
+                                                  ? 'Comprovante aprovado'
+                                                  : 'Aprovar comprovante'
+                                              }
+                                              className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                                isApproved
+                                                  ? 'bg-emerald-600 text-white'
+                                                  : 'bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200'
+                                              }`}
+                                            >
+                                              <Check className="w-3.5 h-3.5" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={isBusy}
+                                              onClick={() => handleOpenRejectModal(comp)}
+                                              title={
+                                                isRejected
+                                                  ? 'Editar motivo da reprovação'
+                                                  : 'Reprovar comprovante'
+                                              }
+                                              className={`p-1.5 rounded-lg transition-colors disabled:opacity-40 ${
+                                                isRejected
+                                                  ? 'bg-red-600 text-white'
+                                                  : 'bg-red-50 hover:bg-red-600 text-red-700 hover:text-white border border-red-200'
+                                              }`}
+                                            >
+                                              <XCircle className="w-3.5 h-3.5" />
+                                            </button>
+                                          </>
+                                        )}
                                         <button
                                           type="button"
-                                          onClick={() => {
-                                            deleteComprovante(comp.id);
-                                            showToast('Comprovante excluído.');
-                                          }}
-                                          title="Excluir"
-                                          className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                          onClick={() => handleViewComprovante(comp)}
+                                          title="Visualizar Comprovante"
+                                          className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
                                         >
-                                          <Trash2 className="w-4 h-4" />
+                                          <Eye className="w-3.5 h-3.5 text-teal-400" />
                                         </button>
-                                      )}
-                                    </div>
-                                  </td>
-                                </tr>
-                              ))}
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDownloadComprovante(comp)}
+                                          title="Baixar Arquivo"
+                                          className="p-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors"
+                                        >
+                                          <Download className="w-3.5 h-3.5" />
+                                        </button>
+                                        {isAdmin && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              deleteComprovante(comp.id);
+                                              showToast('Comprovante excluído.');
+                                            }}
+                                            title="Excluir"
+                                            className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                          >
+                                            <Trash2 className="w-4 h-4" />
+                                          </button>
+                                        )}
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
                             </>
                           )}
                         </tbody>
@@ -1732,6 +2159,17 @@ export const ComprovantesArea: React.FC = () => {
                           R$ {totalCombinedAmount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                         </span>
                       </div>
+
+                      {rejectedCount > 0 && (
+                        <div className="flex justify-between items-center text-xs">
+                          <span className="text-red-400">
+                            Reprovados ({rejectedCount}, desconsiderados):
+                          </span>
+                          <span className="font-bold text-red-400 line-through tabular-nums">
+                            {formatBRL(totalRejectedAmount)}
+                          </span>
+                        </div>
+                      )}
 
                       <div className="pt-4 border-t border-slate-800">
                         <span className="text-slate-400 text-xs block mb-1">
@@ -1963,6 +2401,109 @@ export const ComprovantesArea: React.FC = () => {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Modal Reprovar Comprovante */}
+      {rejectTargetComp && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <form
+            onSubmit={handleConfirmReject}
+            className="bg-white rounded-2xl shadow-2xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-red-100 text-red-600 flex items-center justify-center shrink-0">
+                  <XCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-extrabold text-slate-900 text-base">
+                    Reprovar Comprovante
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    O valor será desconsiderado do total comprovado e o colaborador será notificado.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRejectTargetComp(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-900">
+                  {rejectTargetComp.categoria || 'Comprovante'}
+                </span>
+                <span className="font-extrabold text-slate-900 tabular-nums">
+                  {rejectTargetComp.valor !== undefined
+                    ? formatBRL(rejectTargetComp.valor)
+                    : '-'}
+                </span>
+              </div>
+              <p className="text-slate-700">{rejectTargetComp.descricao}</p>
+              <p className="text-[11px] text-slate-500">
+                {new Date(rejectTargetComp.data).toLocaleDateString('pt-BR')} •{' '}
+                {rejectTargetComp.criadoPorNome}
+              </p>
+            </div>
+
+            {rejectError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-center gap-2 text-xs font-semibold">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{rejectError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block font-bold uppercase tracking-wider text-slate-700 mb-1.5 text-[11px]">
+                Motivo da reprovação <span className="text-red-500">*</span>
+              </label>
+              <textarea
+                rows={3}
+                maxLength={500}
+                autoFocus
+                required
+                placeholder="Ex: Imagem ilegível, valor diverge da nota fiscal ou despesa fora da política..."
+                value={rejectReason}
+                onChange={(e) => {
+                  setRejectReason(e.target.value);
+                  if (rejectError) setRejectError('');
+                }}
+                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs focus:outline-none focus:ring-2 focus:ring-red-500"
+              />
+              <div className="text-right text-[10px] text-slate-400 mt-1 tabular-nums">
+                {rejectReason.length}/500
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                disabled={Boolean(reviewingId)}
+                onClick={() => setRejectTargetComp(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-slate-700 hover:bg-slate-50 text-xs font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="submit"
+                disabled={Boolean(reviewingId)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 shadow-sm"
+              >
+                <XCircle className="w-4 h-4" />
+                <span>
+                  {reviewingId === rejectTargetComp.id
+                    ? 'Reprovando...'
+                    : 'Confirmar Reprovação'}
+                </span>
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

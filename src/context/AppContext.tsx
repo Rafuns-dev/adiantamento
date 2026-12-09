@@ -21,6 +21,7 @@ import {
   CadastroPrestador,
   NotaFiscalEquipe,
   ComprovanteServico,
+  ComprovanteReviewStatus,
   AuditoriaEntry,
   AppNotification,
   UserRole,
@@ -35,6 +36,7 @@ import {
 } from '../utils/ametaBalance';
 import {
   atualizarNotaFirestore,
+  atualizarRevisaoComprovanteFirestore,
   atualizarStatusCadastroFirestore,
   criarCadastroPublicoFirestore,
   criarComprovanteFirestore,
@@ -148,7 +150,8 @@ interface AppContextType {
     expenseId: string,
     approved: boolean,
     reviewComment?: string
-  ) => void;
+  ) => Promise<boolean>;
+  approveAllPendingAccountabilityExpenses: (requestId: string) => Promise<boolean>;
   reviewAccountability: (id: string, approved: boolean, comment?: string) => void;
   registerRefund: (id: string, refund: RefundData) => void;
   approveReimbursement: (id: string) => void;
@@ -236,6 +239,11 @@ interface AppContextType {
     file: File,
     onProgress?: (pct: number) => void
   ) => Promise<ComprovanteServico>;
+  reviewComprovante: (
+    comprovanteId: string,
+    status: ComprovanteReviewStatus,
+    comment?: string
+  ) => Promise<boolean>;
   deleteComprovante: (comprovanteId: string) => Promise<void>;
   logDownloadAuditoria: (
     entidade: AuditoriaEntry['entidade'],
@@ -261,6 +269,9 @@ function errorText(err: unknown): string {
       if (parsed && typeof parsed.error === 'string') message = parsed.error;
     } catch {
       // não era JSON: usa a mensagem original
+    }
+    if (/quota|resource-exhausted|free daily/i.test(message)) {
+      return 'limite diário gratuito de leituras do Firestore atingido. A cota reinicia à meia-noite (horário do Pacífico / 04h–05h de Brasília) ou pode ser ampliada fazendo upgrade do banco no Console do Firebase.';
     }
     if (/permission|insufficient/i.test(message)) {
       return 'sem permissão (regras de segurança do Firebase negaram a operação)';
@@ -1662,17 +1673,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return ok;
   };
 
-  const reviewAccountabilityExpense = (
+  const reviewAccountabilityExpense = async (
     requestId: string,
     expenseId: string,
     approved: boolean,
     reviewComment?: string
-  ) => {
+  ): Promise<boolean> => {
+    if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'financeiro')) {
+      setSyncError('Apenas Financeiro ou Coordenação podem aprovar ou reprovar comprovantes.');
+      return false;
+    }
     const req = requests.find((r) => r.id === requestId);
-    if (!req || !req.accountability) return;
+    if (!req || !req.accountability) return false;
+    const targetExp = req.accountability.expenses.find((e) => e.id === expenseId);
+    if (!targetExp) return false;
 
+    const cleanComment = (reviewComment || '').trim();
+    if (!approved && !cleanComment) {
+      setSyncError('Informe o motivo da reprovação do comprovante.');
+      return false;
+    }
+
+    const now = new Date().toISOString();
     const updatedExpenses = req.accountability.expenses.map((e) =>
-      e.id === expenseId ? { ...e, approved, reviewComment } : e
+      e.id === expenseId
+        ? {
+            ...e,
+            approved,
+            reviewComment: cleanComment,
+            reviewedByUid: currentUser.id,
+            reviewedByName: currentUser.name,
+            reviewedAt: now,
+          }
+        : e
     );
     const totalExpenses = updatedExpenses
       .filter((e) => e.approved !== false)
@@ -1683,7 +1716,77 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (diff > 0) balanceType = 'saldo_a_devolver';
     else if (diff < 0) balanceType = 'excedente';
 
-    void persistRequest({
+    const valorFmt = formatBRL(targetExp.amount);
+    const updatedAccountability = {
+      ...req.accountability,
+      expenses: updatedExpenses,
+      totalExpenses,
+      balanceType,
+      balanceAmount,
+    };
+
+    const nextReq = !approved
+      ? withHistory(req, `Comprovante reprovado (${targetExp.category} - ${valorFmt})`, {
+          comment: `Item: "${targetExp.description}". Motivo: ${cleanComment}`,
+          statusAfter: req.status,
+          patch: { accountability: updatedAccountability },
+        })
+      : { ...req, accountability: updatedAccountability };
+
+    const ok = await persistRequest(nextReq);
+    if (!ok) return false;
+
+    await appendAuditoria(
+      approved ? 'Comprovante aprovado' : 'Comprovante reprovado',
+      'solicitacao',
+      req.id,
+      `${targetExp.category} (${valorFmt}) — ${targetExp.description} [${req.code}]${cleanComment ? ` | Motivo/Obs.: ${cleanComment}` : ''}`
+    );
+
+    if (!approved) {
+      addNotification(
+        'Comprovante Reprovado',
+        `Seu comprovante "${targetExp.description}" (${valorFmt}) da solicitação ${req.code} foi reprovado. Motivo: ${cleanComment}`,
+        { recipientUid: req.operatorId }
+      );
+    }
+
+    return true;
+  };
+
+  const approveAllPendingAccountabilityExpenses = async (requestId: string): Promise<boolean> => {
+    if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'financeiro')) {
+      setSyncError('Apenas Financeiro ou Coordenação podem aprovar comprovantes.');
+      return false;
+    }
+    const req = requests.find((r) => r.id === requestId);
+    if (!req || !req.accountability) return false;
+
+    const pendingCount = req.accountability.expenses.filter((e) => e.approved === undefined).length;
+    if (pendingCount === 0) return true;
+
+    const now = new Date().toISOString();
+    const updatedExpenses = req.accountability.expenses.map((e) =>
+      e.approved === undefined
+        ? {
+            ...e,
+            approved: true,
+            reviewComment: '',
+            reviewedByUid: currentUser.id,
+            reviewedByName: currentUser.name,
+            reviewedAt: now,
+          }
+        : e
+    );
+    const totalExpenses = updatedExpenses
+      .filter((e) => e.approved !== false)
+      .reduce((acc, item) => acc + item.amount, 0);
+    const diff = req.amountRequested - totalExpenses;
+    const balanceType: 'saldo_a_devolver' | 'excedente' | 'zerado' =
+      diff > 0 ? 'saldo_a_devolver' : diff < 0 ? 'excedente' : 'zerado';
+    const balanceAmount = Math.abs(diff);
+
+    const ok = await persistRequest({
       ...req,
       accountability: {
         ...req.accountability,
@@ -1693,6 +1796,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         balanceAmount,
       },
     });
+    if (!ok) return false;
+
+    await appendAuditoria(
+      'Comprovantes aprovados em lote',
+      'solicitacao',
+      req.id,
+      `${pendingCount} comprovante(s) pendente(s) aprovado(s) na solicitação ${req.code}`
+    );
+
+    return true;
   };
 
   const finalizeActivity = async (requestId: string): Promise<boolean> => {
@@ -1702,8 +1815,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const isGestor = currentUser.role === 'admin' || currentUser.role === 'financeiro';
     const isEligibleStatus = req.status === 'Pago' || req.status === 'Aguardando comprovante';
+    const hasPaymentRecord = Boolean(
+      req.payment ||
+        req.advanceReceiptUrl ||
+        req.advancePaidDate ||
+        comprovantes.some((c) => c.requestId === req.id)
+    );
 
-    if (!req.payment || !isEligibleStatus) {
+    if (!hasPaymentRecord || !isEligibleStatus) {
       setSyncError('A solicitação precisa estar paga e com comprovante de pagamento registrado antes de finalizar.');
       return false;
     }
@@ -2277,6 +2396,86 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return novoComp;
   };
 
+  const reviewComprovante = async (
+    comprovanteId: string,
+    status: ComprovanteReviewStatus,
+    comment?: string
+  ): Promise<boolean> => {
+    if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'financeiro')) {
+      setSyncError('Apenas Financeiro ou Coordenação podem aprovar ou reprovar comprovantes.');
+      return false;
+    }
+    const target = comprovantes.find((c) => c.id === comprovanteId);
+    if (!target) return false;
+
+    const cleanComment = (comment || '').trim();
+    if (status === 'reprovado' && !cleanComment) {
+      setSyncError('Informe o motivo da reprovação do comprovante.');
+      return false;
+    }
+
+    const now = new Date().toISOString();
+    const reviewPayload = {
+      reviewStatus: status,
+      reviewComment: cleanComment,
+      reviewedByUid: currentUser.id,
+      reviewedByName: currentUser.name,
+      reviewedAt: now,
+    };
+
+    try {
+      await atualizarRevisaoComprovanteFirestore(comprovanteId, reviewPayload);
+    } catch (err) {
+      reportError('Não foi possível salvar a conferência do comprovante no Firebase', err);
+      return false;
+    }
+
+    setComprovantes((prev) =>
+      prev.map((c) => (c.id === comprovanteId ? { ...c, ...reviewPayload } : c))
+    );
+
+    const linkedReq = target.requestId
+      ? requests.find((r) => r.id === target.requestId)
+      : undefined;
+    const valorFmt =
+      target.valor !== undefined ? formatBRL(target.valor) : 'valor não informado';
+    const acaoLabel =
+      status === 'aprovado'
+        ? 'Comprovante aprovado'
+        : status === 'reprovado'
+        ? 'Comprovante reprovado'
+        : 'Conferência de comprovante reaberta';
+
+    await appendAuditoria(
+      acaoLabel,
+      'comprovante',
+      comprovanteId,
+      `${target.categoria || 'Comprovante'} (${valorFmt}) — ${target.descricao}${linkedReq ? ` [${linkedReq.code}]` : ''}${cleanComment ? ` | Motivo/Obs.: ${cleanComment}` : ''}`
+    );
+
+    if (status === 'reprovado') {
+      const recipientUid = linkedReq?.operatorId || target.criadoPorUid;
+      if (recipientUid) {
+        addNotification(
+          'Comprovante Reprovado',
+          `Seu comprovante "${target.descricao}" (${valorFmt})${linkedReq ? ` da solicitação ${linkedReq.code}` : ''} foi reprovado. Motivo: ${cleanComment}`,
+          { recipientUid }
+        );
+      }
+
+      if (linkedReq) {
+        await persistRequest(
+          withHistory(linkedReq, `Comprovante reprovado (${target.categoria || 'Despesa'} - ${valorFmt})`, {
+            comment: `Item: "${target.descricao}". Motivo: ${cleanComment}`,
+            statusAfter: linkedReq.status,
+          })
+        );
+      }
+    }
+
+    return true;
+  };
+
   const deleteComprovante = async (comprovanteId: string) => {
     if (!currentUser || (currentUser.role !== 'admin' && currentUser.role !== 'financeiro')) return;
     const target = comprovantes.find((c) => c.id === comprovanteId);
@@ -2344,6 +2543,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         registerPayment,
         submitAccountability,
         reviewAccountabilityExpense,
+        approveAllPendingAccountabilityExpenses,
         reviewAccountability,
         registerRefund,
         approveReimbursement,
@@ -2364,6 +2564,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         releaseNotaForComprovante,
         deleteNotaEquipe,
         createComprovante,
+        reviewComprovante,
         deleteComprovante,
         logDownloadAuditoria,
         resolveAuthenticatedStorageUrl,

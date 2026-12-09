@@ -80,7 +80,13 @@ export const AccountabilityView: React.FC = () => {
     ? selectedReq?.accountability?.expenses || []
     : expenses;
 
-  const totalExpenses = activeExpenses.reduce((acc, item) => acc + item.amount, 0);
+  const totalExpenses = activeExpenses
+    .filter((item) => item.approved !== false)
+    .reduce((acc, item) => acc + item.amount, 0);
+  const rejectedExpensesCount = activeExpenses.filter((item) => item.approved === false).length;
+  const totalRejectedExpenses = activeExpenses
+    .filter((item) => item.approved === false)
+    .reduce((acc, item) => acc + item.amount, 0);
   const advanceAmount = selectedReq?.amountRequested || 0;
   const balanceDiff = advanceAmount - totalExpenses;
 
@@ -372,39 +378,87 @@ export const AccountabilityView: React.FC = () => {
                           </td>
                         </tr>
                       ) : (
-                        activeExpenses.map((exp) => (
-                          <tr key={exp.id} className="hover:bg-slate-50">
-                            <td className="py-3 px-4 font-bold text-slate-800">{exp.category}</td>
-                            <td className="py-3 px-4 text-slate-600">
-                              {new Date(exp.date).toLocaleDateString('pt-BR')}
-                            </td>
-                            <td className="py-3 px-4 text-slate-700">{exp.description}</td>
-                            <td className="py-3 px-4 font-bold text-slate-900">
-                              R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setViewingExpense(exp)}
-                                  title="Visualizar Comprovante"
-                                  className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
-                                >
-                                  <Eye className="w-3.5 h-3.5 text-teal-400" />
-                                </button>
-                                {!isAlreadySent && (
+                        activeExpenses.map((exp) => {
+                          const isApproved = exp.approved === true;
+                          const isRejected = exp.approved === false;
+                          return (
+                            <tr
+                              key={exp.id}
+                              className={
+                                isRejected
+                                  ? 'bg-red-50/50 hover:bg-red-50/80'
+                                  : isApproved
+                                  ? 'bg-emerald-50/30 hover:bg-emerald-50/60'
+                                  : 'hover:bg-slate-50'
+                              }
+                            >
+                              <td className="py-3 px-4 font-bold text-slate-800">
+                                {exp.category}
+                                {isAlreadySent && (
+                                  <span
+                                    className={`block text-[10px] font-bold ${
+                                      isApproved
+                                        ? 'text-emerald-700'
+                                        : isRejected
+                                        ? 'text-red-600'
+                                        : 'text-teal-700'
+                                    }`}
+                                  >
+                                    {isApproved ? 'Aprovado' : isRejected ? 'Reprovado' : 'Enviado'}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-slate-600 tabular-nums">
+                                {new Date(exp.date).toLocaleDateString('pt-BR')}
+                              </td>
+                              <td className="py-3 px-4 text-slate-700">
+                                <span className="block">{exp.description}</span>
+                                {isRejected && exp.reviewComment && (
+                                  <div className="mt-1 px-2 py-1 rounded-md bg-red-100/80 border border-red-200 text-red-800 text-[11px] font-semibold">
+                                    Motivo da reprovação: {exp.reviewComment}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 font-bold tabular-nums">
+                                {isRejected ? (
+                                  <div>
+                                    <span className="line-through text-red-500">
+                                      R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                    </span>
+                                    <span className="block text-[10px] font-semibold text-red-600">
+                                      Desconsiderado
+                                    </span>
+                                  </div>
+                                ) : (
+                                  <span className="text-slate-900">
+                                    R$ {exp.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="flex items-center justify-end gap-1.5">
                                   <button
                                     type="button"
-                                    onClick={() => handleRemoveExpense(exp.id)}
-                                    className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                    onClick={() => setViewingExpense(exp)}
+                                    title="Visualizar Comprovante"
+                                    className="p-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition-colors"
                                   >
-                                    <Trash2 className="w-4 h-4" />
+                                    <Eye className="w-3.5 h-3.5 text-teal-400" />
                                   </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        ))
+                                  {!isAlreadySent && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveExpense(exp.id)}
+                                      className="text-red-500 hover:text-red-700 p-1 rounded transition-colors"
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
@@ -434,6 +488,17 @@ export const AccountabilityView: React.FC = () => {
                       R$ {totalExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
+
+                  {rejectedExpensesCount > 0 && (
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-red-400">
+                        Reprovados ({rejectedExpensesCount}, desconsiderados):
+                      </span>
+                      <span className="font-bold text-red-400 line-through">
+                        R$ {totalRejectedExpenses.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+                  )}
 
                   <div className="pt-4 border-t border-slate-800">
                     <span className="text-slate-400 text-xs block mb-1">Balanço / Diferença:</span>

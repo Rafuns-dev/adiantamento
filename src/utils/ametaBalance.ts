@@ -65,7 +65,9 @@ export function getAmetaRequestBalance(
   // do colaborador nessa solicitação inclui o saldo trazido das solicitações compensadas.
   const effectiveAdvance = round2(paidBase + (req.saldoAnteriorAbatido || 0));
 
-  const reqComps = comprovantes.filter((c) => c.requestId === req.id);
+  const reqComps = comprovantes.filter(
+    (c) => c.requestId === req.id && c.reviewStatus !== 'reprovado'
+  );
   const totalProven = round2(
     reqComps.reduce((acc, c) => acc + (c.valor ?? (c as { amount?: number }).amount ?? 0), 0)
   );

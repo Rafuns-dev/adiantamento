@@ -28,8 +28,8 @@ export function isXmlFile(file: File): boolean {
  */
 export async function compressImageToDataUrl(
   file: File,
-  maxDimension = 1400,
-  quality = 0.78
+  maxDimension = 1000,
+  quality = 0.68
 ): Promise<{ dataUrl: string; file: File }> {
   const rawDataUrl = await readFileAsDataUrl(file);
   if (typeof document === 'undefined') {
@@ -92,8 +92,8 @@ export async function compressImageToDataUrl(
 
 export async function prepareUploadFile(
   file: File,
-  maxDimension = 1400,
-  quality = 0.78
+  maxDimension = 1000,
+  quality = 0.68
 ): Promise<{ dataUrl: string; file: File }> {
   if (isImageFile(file)) {
     return compressImageToDataUrl(file, maxDimension, quality);
