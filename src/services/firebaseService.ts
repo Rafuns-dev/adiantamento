@@ -33,6 +33,7 @@ import {
   AppNotification,
   UserRole,
 } from '../types';
+import { getLocalDateString } from '../utils/dateHelpers';
 
 /**
  * Remove recursivamente propriedades `undefined` (o Firestore não aceita esse valor).
@@ -364,7 +365,7 @@ export async function fetchUserProfileFirestore(uid: string): Promise<User | nul
       role: d.role,
       active: d.ativo !== false,
       ativo: d.ativo !== false,
-      createdAt: d.createdAt || new Date().toISOString().slice(0, 10),
+      createdAt: d.createdAt || getLocalDateString(),
       isFirstLogin: !!d.isFirstLogin,
     };
   } catch (err) {
@@ -394,7 +395,7 @@ export async function upsertUserFirestore(user: User): Promise<void> {
       role: user.role,
       ativo: user.active,
       isFirstLogin: !!user.isFirstLogin,
-      createdAt: user.createdAt || new Date().toISOString().slice(0, 10),
+      createdAt: user.createdAt || getLocalDateString(),
     });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -525,7 +526,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
   if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'solicitacoes'), orderBy('createdAt', 'desc'), limit(160)),
+        query(collection(db, 'solicitacoes'), orderBy('createdAt', 'desc'), limit(120)),
         (snap) => {
           callbacks.onRequests(
             snap.docs.map((d) => {
@@ -547,7 +548,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'solicitacoes'),
           where('operatorId', '==', callbacks.uid),
-          limit(80)
+          limit(35)
         ),
         (snap) => {
           const items = snap.docs
@@ -571,7 +572,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
   if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'auditoria'), orderBy('criadoEm', 'desc'), limit(80)),
+        query(collection(db, 'auditoria'), orderBy('criadoEm', 'desc'), limit(60)),
         (snap) => {
           callbacks.onAuditoria(
             snap.docs.map((d) => {
@@ -593,7 +594,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
   if (canReadNotasAndCadastros) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'cadastros'), orderBy('criadoEm', 'desc'), limit(150)),
+        query(collection(db, 'cadastros'), orderBy('criadoEm', 'desc'), limit(100)),
         (snap) => {
           callbacks.onCadastros(
             snap.docs.map((d) => {
@@ -613,7 +614,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'notas'), orderBy('criadoEm', 'desc'), limit(150)),
+        query(collection(db, 'notas'), orderBy('criadoEm', 'desc'), limit(100)),
         (snap) => {
           callbacks.onNotas(
             snap.docs.map((d) => {
@@ -636,7 +637,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
   if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'comprovantes'), orderBy('criadoEm', 'desc'), limit(200)),
+        query(collection(db, 'comprovantes'), orderBy('criadoEm', 'desc'), limit(120)),
         (snap) => {
           callbacks.onComprovantes(
             snap.docs.map((d) => {
@@ -680,7 +681,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('prestadorId', '==', callbacks.uid),
-          limit(150)
+          limit(35)
         ),
         (snap) => {
           byPrestador = snap.docs.map((d) => mapComp(d));
@@ -695,7 +696,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('criadoPorUid', '==', callbacks.uid),
-          limit(150)
+          limit(35)
         ),
         (snap) => {
           byAuthor = snap.docs.map((d) => mapComp(d));

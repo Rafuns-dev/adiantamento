@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AdvanceRequest, ExpenseItem } from '../../types';
 import { formatBRL } from '../../utils/ametaBalance';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 
 export const AccountabilityReview: React.FC = () => {
   const {
@@ -97,7 +98,7 @@ export const AccountabilityReview: React.FC = () => {
     if (!activeReq) return;
     registerRefund(activeReq.id, {
       amount: parseFloat(refundAmount || '0'),
-      date: new Date().toISOString().substring(0, 10),
+      date: getLocalDateString(),
       method: refundMethod,
       receiptUrl: refundReceipt,
     });
@@ -478,7 +479,7 @@ export const AccountabilityReview: React.FC = () => {
                               </span>
                             </td>
                             <td className="p-3 text-slate-600 tabular-nums whitespace-nowrap">
-                              {new Date(exp.date).toLocaleDateString('pt-BR')}
+                              {formatDateBR(exp.date)}
                             </td>
                             <td className="p-3 text-slate-700">
                               <span className="block">{exp.description}</span>
@@ -687,7 +688,7 @@ export const AccountabilityReview: React.FC = () => {
               </div>
               <p className="text-slate-700">{rejectTargetExp.description}</p>
               <p className="text-[11px] text-slate-500">
-                {new Date(rejectTargetExp.date).toLocaleDateString('pt-BR')} •{' '}
+                {formatDateBR(rejectTargetExp.date)} •{' '}
                 {activeReq.operatorName}
               </p>
             </div>
@@ -756,7 +757,7 @@ export const AccountabilityReview: React.FC = () => {
             { label: 'Categoria', value: viewingExpenseDoc.category },
             {
               label: 'Data',
-              value: new Date(viewingExpenseDoc.date).toLocaleDateString('pt-BR'),
+              value: formatDateBR(viewingExpenseDoc.date),
             },
             { label: 'Descrição', value: viewingExpenseDoc.description },
             { label: 'Valor', value: formatBRL(viewingExpenseDoc.amount) },

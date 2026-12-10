@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 import { formatBRL, getCollaboratorAmetaBalance } from '../../utils/ametaBalance';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 interface NewRequestProps {
   setCurrentTab: (tab: string) => void;
@@ -603,11 +604,11 @@ export const NewRequestModal: React.FC<NewRequestProps> = ({
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <span className="text-slate-500 text-xs">Saída:</span>
-                  <p className="font-bold text-slate-900">{new Date(startDate).toLocaleDateString('pt-BR')}</p>
+                  <p className="font-bold text-slate-900">{formatDateBR(startDate)}</p>
                 </div>
                 <div>
                   <span className="text-slate-500 text-xs">Retorno:</span>
-                  <p className="font-bold text-slate-900">{new Date(endDate).toLocaleDateString('pt-BR')}</p>
+                  <p className="font-bold text-slate-900">{formatDateBR(endDate)}</p>
                 </div>
               </div>
               {project && (

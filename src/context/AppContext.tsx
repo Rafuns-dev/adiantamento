@@ -34,6 +34,7 @@ import {
   isExternalRequest,
   round2,
 } from '../utils/ametaBalance';
+import { getLocalDateString } from '../utils/dateHelpers';
 import {
   atualizarNotaFirestore,
   atualizarRevisaoComprovanteFirestore,
@@ -398,7 +399,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             role: 'admin',
             active: true,
             ativo: true,
-            createdAt: new Date().toISOString().slice(0, 10),
+            createdAt: getLocalDateString(),
             isFirstLogin: false,
           };
           await upsertUserFirestore(adminBootstrap);
@@ -1084,7 +1085,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
 
-    const today = new Date().toISOString().substring(0, 10);
+    const today = getLocalDateString();
     let nextStatus: RequestStatus = 'Finalizado';
     let historyTitle = 'Baixa no Adiantamento - Contas Zeradas e Finalizadas';
 
@@ -2002,7 +2003,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       role: userData.role,
       active: true,
       ativo: true,
-      createdAt: new Date().toISOString().substring(0, 10),
+      createdAt: getLocalDateString(),
       isFirstLogin: sendPasswordEmail ? false : !customPass,
     };
     try {
@@ -2154,7 +2155,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let arquivoData: string | undefined;
 
     if (file) {
-      const prepared = await prepareUploadFile(file, 960, 0.65);
+      const prepared = await prepareUploadFile(file, 720, 0.55);
       if (prepared.dataUrl.length > 880_000) {
         throw new Error(
           'O arquivo selecionado é muito grande (máx. ~600 KB para PDF/XML). Envie uma foto ou um arquivo menor.'
@@ -2236,7 +2237,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let arquivoData = existing.arquivoData;
 
     if (file) {
-      const prepared = await prepareUploadFile(file, 960, 0.65);
+      const prepared = await prepareUploadFile(file, 720, 0.55);
       if (prepared.dataUrl.length > 880_000) {
         throw new Error(
           'O arquivo selecionado é muito grande (máx. ~600 KB para PDF/XML). Envie uma foto ou um arquivo menor.'
@@ -2343,7 +2344,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const compId = 'comp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
 
-    const prepared = await prepareUploadFile(file, 960, 0.65);
+    const prepared = await prepareUploadFile(file, 720, 0.55);
     const uploadTargetFile = prepared.file;
     const validMime: ComprovanteServico['tipo'] =
       uploadTargetFile.type === 'image/jpeg' ||

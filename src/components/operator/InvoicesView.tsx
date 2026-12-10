@@ -5,6 +5,7 @@ import { DocumentViewerModal } from '../DocumentViewerModal';
 import { FileCheck2, Upload, AlertCircle, CheckCircle2, FileText, Send, Eye } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
 import { isXmlFile, prepareUploadFile } from '../../utils/fileHelpers';
+import { getLocalDateString } from '../../utils/dateHelpers';
 
 export const InvoicesView: React.FC = () => {
   const { requests, currentUser, submitInvoice } = useApp();
@@ -41,7 +42,7 @@ export const InvoicesView: React.FC = () => {
     setActiveRequest(req);
     setInvoiceNumber(req.invoice?.number || '');
     setCnpj(req.invoice?.cnpj || currentUser.cpfCnpj);
-    setEmissionDate(req.invoice?.emissionDate || new Date().toISOString().substring(0, 10));
+    setEmissionDate(req.invoice?.emissionDate || getLocalDateString());
     setAmount(req.invoice?.amount ? String(req.invoice.amount) : String(req.amountRequested));
     setPaymentPreference(req.invoice?.paymentPreference || 'PIX');
     setPaymentDetails(req.invoice?.paymentDetails || '');
@@ -64,13 +65,17 @@ export const InvoicesView: React.FC = () => {
           setXmlFileName(f.name);
           setXmlData(prepared.dataUrl);
         } else {
-          const prepared = await prepareUploadFile(f, 960, 0.65);
+          const prepared = await prepareUploadFile(f, 720, 0.55);
           setFileName(prepared.file.name || f.name);
           setFileData(prepared.dataUrl);
         }
       }
-    } catch {
-      setFormError('Não foi possível ler o arquivo selecionado. Tente novamente.');
+    } catch (err) {
+      setFormError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível ler o arquivo selecionado. Tente novamente.'
+      );
     } finally {
       setProcessingFile(false);
       e.target.value = '';

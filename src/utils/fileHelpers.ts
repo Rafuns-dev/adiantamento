@@ -23,14 +23,14 @@ export function isXmlFile(file: File): boolean {
 }
 
 /**
- * Lê apenas os primeiros 64 KB do arquivo para descobrir largura/altura de PNG, JPEG ou WebP
+ * Lê até 256 KB iniciais do arquivo para descobrir largura/altura de PNG, JPEG ou WebP
  * sem carregar fotos gigantes (12–50 MP) na memória RAM do celular.
  */
 async function readImageDimensionsFromHeader(
   file: File
 ): Promise<{ width: number; height: number } | null> {
   try {
-    const buffer = await file.slice(0, 65536).arrayBuffer();
+    const buffer = await file.slice(0, 262144).arrayBuffer();
     const view = new DataView(buffer);
     if (view.byteLength < 24) return null;
 
@@ -111,44 +111,44 @@ function computeTargetDimensions(width: number, height: number, maxDimension: nu
 }
 
 /**
- * Redimensiona e comprime imagens (fotos de celular/câmera) para JPEG leve (~45-120 KB),
- * usando `createImageBitmap` com decodificação reduzida e `URL.createObjectURL` para evitar
- * estourar a memória RAM em celulares Android.
+ * Redimensiona e comprime apenas para um novo File JPEG leve (~30-70 KB) sem gerar string base64
+ * na memória RAM até o instante exato do envio. Evita travamentos ("insuficiência de memória")
+ * quando o colaborador anexa 2 ou mais fotos no celular.
  */
-export async function compressImageToDataUrl(
+export async function compressImageFileOnly(
   file: File,
-  maxDimension = 960,
-  quality = 0.65
-): Promise<{ dataUrl: string; file: File }> {
+  maxDimension = 720,
+  quality = 0.55
+): Promise<File> {
   if (typeof document === 'undefined') {
-    const rawDataUrl = await readFileAsDataUrl(file);
-    return { dataUrl: rawDataUrl, file };
+    return file;
   }
 
   const dims = await readImageDimensionsFromHeader(file);
 
-  // Se já for um JPEG pequeno dentro da resolução alvo, evita decodificar e recompactar novamente
+  // Se já for um JPEG pequeno dentro da resolução alvo, evita decodificar/recompactar novamente
   if (
     file.type === 'image/jpeg' &&
-    file.size <= 160 * 1024 &&
+    file.size <= 140 * 1024 &&
     dims &&
     Math.max(dims.width, dims.height) <= maxDimension
   ) {
-    const dataUrl = await readFileAsDataUrl(file);
-    return { dataUrl, file };
+    return file;
   }
 
   const baseName = file.name.replace(/\.[^.]+$/, '') || 'imagem';
 
-  // Caminho principal: createImageBitmap reduz a imagem já durante a decodificação nativa (C++)
+  // Caminho principal: createImageBitmap reduz a imagem já na decodificação nativa (C++)
   if (typeof createImageBitmap === 'function') {
     let bitmap: ImageBitmap | null = null;
     try {
       const shouldPreResize = dims
         ? Math.max(dims.width, dims.height) > maxDimension
-        : file.size > 220 * 1024;
+        : file.size > 160 * 1024;
       const options: ImageBitmapOptions = shouldPreResize
-        ? { resizeWidth: maxDimension, resizeQuality: 'medium' }
+        ? dims && dims.height > dims.width
+          ? { resizeHeight: maxDimension, resizeQuality: 'low' }
+          : { resizeWidth: maxDimension, resizeQuality: 'low' }
         : {};
       bitmap = await createImageBitmap(file, options);
 
@@ -156,7 +156,7 @@ export async function compressImageToDataUrl(
       const canvas = document.createElement('canvas');
       canvas.width = target.width;
       canvas.height = target.height;
-      const ctx = canvas.getContext('2d');
+      const ctx = canvas.getContext('2d', { alpha: false });
       if (ctx) {
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, target.width, target.height);
@@ -172,12 +172,14 @@ export async function compressImageToDataUrl(
 
       if (blob) {
         const compressedFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
-        if (compressedFile.size >= file.size && (file.type === 'image/jpeg' || file.type === 'image/png')) {
-          const rawDataUrl = await readFileAsDataUrl(file);
-          return { dataUrl: rawDataUrl, file };
+        if (
+          compressedFile.size >= file.size &&
+          file.size <= 400 * 1024 &&
+          (file.type === 'image/jpeg' || file.type === 'image/png')
+        ) {
+          return file;
         }
-        const dataUrl = await readFileAsDataUrl(compressedFile);
-        return { dataUrl, file: compressedFile };
+        return compressedFile;
       }
     } catch {
       if (bitmap) {
@@ -190,62 +192,84 @@ export async function compressImageToDataUrl(
     }
   }
 
-  // Fallback sem base64 gigante: usa ObjectURL em vez de readFileAsDataUrl antes de decodificar
+  // Fallback via ObjectURL (nunca lê base64 gigante antes de redimensionar)
   const objectUrl = URL.createObjectURL(file);
+  const el = new Image();
   try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new Image();
-      el.onload = () => resolve(el);
+    await new Promise<void>((resolve, reject) => {
+      el.onload = () => resolve();
       el.onerror = () => reject(new Error('Falha ao carregar imagem.'));
       el.src = objectUrl;
     });
 
-    const target = computeTargetDimensions(img.naturalWidth || img.width, img.naturalHeight || img.height, maxDimension);
+    const target = computeTargetDimensions(
+      el.naturalWidth || el.width,
+      el.naturalHeight || el.height,
+      maxDimension
+    );
     if (!target.width || !target.height) {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      return { dataUrl: rawDataUrl, file };
+      throw new Error('Dimensões inválidas');
     }
 
     const canvas = document.createElement('canvas');
     canvas.width = target.width;
     canvas.height = target.height;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: false });
     if (!ctx) {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      return { dataUrl: rawDataUrl, file };
+      throw new Error('Canvas indisponível');
     }
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, target.width, target.height);
-    ctx.drawImage(img, 0, 0, target.width, target.height);
+    ctx.drawImage(el, 0, 0, target.width, target.height);
+
+    // Libera imediatamente o bitmap decodificado da tag <img>
+    el.src = '';
 
     const blob = await canvasToBlobAsync(canvas, 'image/jpeg', quality);
     canvas.width = 0;
     canvas.height = 0;
 
     if (!blob) {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      return { dataUrl: rawDataUrl, file };
+      throw new Error('Falha ao gerar JPEG');
     }
 
     const compressedFile = new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
-    if (compressedFile.size >= file.size && (file.type === 'image/jpeg' || file.type === 'image/png')) {
-      const rawDataUrl = await readFileAsDataUrl(file);
-      return { dataUrl: rawDataUrl, file };
+    if (
+      compressedFile.size >= file.size &&
+      file.size <= 400 * 1024 &&
+      (file.type === 'image/jpeg' || file.type === 'image/png')
+    ) {
+      return file;
     }
-    const dataUrl = await readFileAsDataUrl(compressedFile);
-    return { dataUrl, file: compressedFile };
+    return compressedFile;
   } catch {
-    const rawDataUrl = await readFileAsDataUrl(file);
-    return { dataUrl: rawDataUrl, file };
+    // Nunca converte arquivos > 400 KB diretamente para base64 no celular para não estourar a RAM
+    if (file.size <= 400 * 1024) {
+      return file;
+    }
+    throw new Error(
+      'Não foi possível comprimir esta foto por limite de memória do aparelho. Tire a foto antes pela câmera do celular e selecione da galeria.'
+    );
   } finally {
+    el.src = '';
     URL.revokeObjectURL(objectUrl);
   }
 }
 
+export async function compressImageToDataUrl(
+  file: File,
+  maxDimension = 720,
+  quality = 0.55
+): Promise<{ dataUrl: string; file: File }> {
+  const compressedFile = await compressImageFileOnly(file, maxDimension, quality);
+  const dataUrl = await readFileAsDataUrl(compressedFile);
+  return { dataUrl, file: compressedFile };
+}
+
 export async function prepareUploadFile(
   file: File,
-  maxDimension = 960,
-  quality = 0.65
+  maxDimension = 720,
+  quality = 0.55
 ): Promise<{ dataUrl: string; file: File }> {
   if (isImageFile(file)) {
     return compressImageToDataUrl(file, maxDimension, quality);

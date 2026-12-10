@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { CadastroPrestador, ComprovanteServico, NotaFiscalEquipe } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { downloadFile } from '../../utils/fileHelpers';
+import { formatDateBR } from '../../utils/dateHelpers';
 import {
   ClipboardList,
   Search,
@@ -92,7 +93,7 @@ export const CadastrosFullView: React.FC<CadastrosFullViewProps> = ({ onOpenPubl
       fileData: data,
       details: [
         { label: 'Prestador', value: nota.prestadorNome },
-        { label: 'Data Emissão', value: new Date(nota.dataEmissao).toLocaleDateString('pt-BR') },
+        { label: 'Data Emissão', value: formatDateBR(nota.dataEmissao) },
         { label: 'Valor', value: `R$ ${nota.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` },
       ],
     });
@@ -115,7 +116,7 @@ export const CadastrosFullView: React.FC<CadastrosFullViewProps> = ({ onOpenPubl
       fileData: data,
       details: [
         ...(comp.categoria ? [{ label: 'Categoria', value: comp.categoria }] : []),
-        { label: 'Data', value: new Date(comp.data).toLocaleDateString('pt-BR') },
+        { label: 'Data', value: formatDateBR(comp.data) },
         { label: 'Descrição', value: comp.descricao },
         ...(comp.valor !== undefined
           ? [{ label: 'Valor', value: `R$ ${comp.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` }]
@@ -583,7 +584,7 @@ export const CadastrosFullView: React.FC<CadastrosFullViewProps> = ({ onOpenPubl
                                 <span className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
                                   <ShieldCheck className="w-3 h-3" />
                                   Nota emitida antes do serviço (
-                                  {new Date(nota.dataEmissao).toLocaleDateString('pt-BR')})
+                                  {formatDateBR(nota.dataEmissao)})
                                 </span>
                                 <span className="px-2 py-0.5 rounded-md bg-white border border-slate-200 font-bold text-slate-700">
                                   {nota.status}
@@ -641,7 +642,7 @@ export const CadastrosFullView: React.FC<CadastrosFullViewProps> = ({ onOpenPubl
                             </p>
                             <p className="text-slate-700 line-clamp-2">{comp.descricao}</p>
                             <p className="text-[11px] text-slate-500">
-                              {new Date(comp.data).toLocaleDateString('pt-BR')} • Por{' '}
+                              {formatDateBR(comp.data)} • Por{' '}
                               {comp.criadoPorNome}
                             </p>
                           </div>

@@ -1,9 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AdvanceRequest, ComprovanteServico, ExpenseCategory, NotaFiscalEquipe } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
-import { downloadFile, isImageFile, isPdfFile, prepareUploadFile } from '../../utils/fileHelpers';
+import { compressImageFileOnly, downloadFile, isImageFile, isPdfFile } from '../../utils/fileHelpers';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 import {
   formatBalanceBreakdown,
   formatBRL,
@@ -65,15 +66,33 @@ export const ComprovantesArea: React.FC = () => {
 
   // External-style Expense/Receipt form state
   const [categoria, setCategoria] = useState<ExpenseCategory>('Hospedagem');
-  const [dataServico, setDataServico] = useState(new Date().toISOString().slice(0, 10));
+  const [dataServico, setDataServico] = useState(getLocalDateString());
   const [valorInput, setValorInput] = useState('');
   const [descricao, setDescricao] = useState('');
   const [selectedFiles, setSelectedFiles] = useState<Array<{ file: File; previewUrl?: string }>>([]);
   const [stagedItems, setStagedItems] = useState<StagedComprovanteItem[]>([]);
+  const [processingFiles, setProcessingFiles] = useState(false);
+  const [processingStatus, setProcessingStatus] = useState('');
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState(0);
   const [errorMsg, setErrorMsg] = useState('');
   const [toastMsg, setToastMsg] = useState('');
+
+  const selectedFilesRef = useRef(selectedFiles);
+  selectedFilesRef.current = selectedFiles;
+  const stagedItemsRef = useRef(stagedItems);
+  stagedItemsRef.current = stagedItems;
+
+  useEffect(() => {
+    return () => {
+      selectedFilesRef.current.forEach((sf) => {
+        if (sf.previewUrl && sf.previewUrl.startsWith('blob:')) URL.revokeObjectURL(sf.previewUrl);
+      });
+      stagedItemsRef.current.forEach((it) => {
+        if (it.previewUrl && it.previewUrl.startsWith('blob:')) URL.revokeObjectURL(it.previewUrl);
+      });
+    };
+  }, []);
 
   // Preview Modal
   const [viewingDoc, setViewingDoc] = useState<{
@@ -184,6 +203,14 @@ export const ComprovantesArea: React.FC = () => {
     }
   };
 
+  const clearPendingAttachments = () => {
+    selectedFiles.forEach((sf) => revokePreview(sf.previewUrl));
+    stagedItems.forEach((it) => revokePreview(it.previewUrl));
+    setSelectedFiles([]);
+    setStagedItems([]);
+    setErrorMsg('');
+  };
+
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMsg('');
     const files = Array.from(e.target.files || []);
@@ -196,34 +223,57 @@ export const ComprovantesArea: React.FC = () => {
     }
 
     const validItems: Array<{ file: File; previewUrl?: string }> = [];
-    for (const rawFile of files) {
-      const isImg = isImageFile(rawFile);
-      const isPdf = isPdfFile(rawFile);
-      if (!isImg && !isPdf) {
-        validItems.forEach((v) => revokePreview(v.previewUrl));
-        setErrorMsg(`Arquivo "${rawFile.name}" rejeitado. Envie foto (JPG, PNG, WEBP) ou PDF.`);
-        e.target.value = '';
-        return;
-      }
-      if (!isImg && rawFile.size > 600 * 1024) {
-        validItems.forEach((v) => revokePreview(v.previewUrl));
-        setErrorMsg(`PDF "${rawFile.name}" ultrapassa 600 KB. Envie uma foto (JPG/PNG) que será comprimida automaticamente.`);
-        e.target.value = '';
-        return;
-      }
-      if (isImg && rawFile.size > 25 * 1024 * 1024) {
-        validItems.forEach((v) => revokePreview(v.previewUrl));
-        setErrorMsg(`Foto "${rawFile.name}" ultrapassa o limite de 25 MB.`);
-        e.target.value = '';
-        return;
-      }
-      const prepared = await prepareUploadFile(rawFile, 960, 0.65);
-      const objectPreviewUrl = URL.createObjectURL(prepared.file);
-      validItems.push({ file: prepared.file, previewUrl: objectPreviewUrl });
-    }
+    setProcessingFiles(true);
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const rawFile = files[i];
+        setProcessingStatus(
+          files.length > 1
+            ? `Comprimindo arquivo ${i + 1} de ${files.length}...`
+            : 'Comprimindo arquivo...'
+        );
+        const isImg = isImageFile(rawFile);
+        const isPdf = isPdfFile(rawFile);
+        if (!isImg && !isPdf) {
+          validItems.forEach((v) => revokePreview(v.previewUrl));
+          setErrorMsg(`Arquivo "${rawFile.name}" rejeitado. Envie foto (JPG, PNG, WEBP) ou PDF.`);
+          return;
+        }
+        if (!isImg && rawFile.size > 600 * 1024) {
+          validItems.forEach((v) => revokePreview(v.previewUrl));
+          setErrorMsg(`PDF "${rawFile.name}" ultrapassa 600 KB. Envie uma foto (JPG/PNG) que será comprimida automaticamente.`);
+          return;
+        }
+        if (isImg && rawFile.size > 25 * 1024 * 1024) {
+          validItems.forEach((v) => revokePreview(v.previewUrl));
+          setErrorMsg(`Foto "${rawFile.name}" ultrapassa o limite de 25 MB.`);
+          return;
+        }
 
-    setSelectedFiles((prev) => [...prev, ...validItems]);
-    e.target.value = '';
+        const processedFile = isImg
+          ? await compressImageFileOnly(rawFile, 720, 0.55)
+          : rawFile;
+        const objectPreviewUrl = URL.createObjectURL(processedFile);
+        validItems.push({ file: processedFile, previewUrl: objectPreviewUrl });
+
+        if (files.length > 1 && i < files.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, 70));
+        }
+      }
+
+      setSelectedFiles((prev) => [...prev, ...validItems]);
+    } catch (err) {
+      validItems.forEach((v) => revokePreview(v.previewUrl));
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível processar a imagem selecionada. Tente enviar uma foto da galeria.'
+      );
+    } finally {
+      setProcessingFiles(false);
+      setProcessingStatus('');
+      e.target.value = '';
+    }
   };
 
   const buildItemsFromCurrentForm = (): StagedComprovanteItem[] | null => {
@@ -375,7 +425,7 @@ export const ComprovantesArea: React.FC = () => {
       fileData: data,
       details: [
         { label: 'Categoria', value: comp.categoria || 'Comprovante de Serviço' },
-        { label: 'Data', value: new Date(comp.data).toLocaleDateString('pt-BR') },
+        { label: 'Data', value: formatDateBR(comp.data) },
         { label: 'Descrição', value: comp.descricao },
         {
           label: 'Valor',
@@ -396,7 +446,7 @@ export const ComprovantesArea: React.FC = () => {
       fileData: item.previewUrl,
       details: [
         { label: 'Categoria', value: item.categoria },
-        { label: 'Data', value: new Date(item.data).toLocaleDateString('pt-BR') },
+        { label: 'Data', value: formatDateBR(item.data) },
         { label: 'Descrição', value: item.descricao },
         { label: 'Valor', value: `R$ ${item.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` },
       ],
@@ -914,7 +964,10 @@ export const ComprovantesArea: React.FC = () => {
                 </p>
               </div>
               <button
-                onClick={() => setSelectedNota(null)}
+                onClick={() => {
+                  clearPendingAttachments();
+                  setSelectedNota(null);
+                }}
                 className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 shrink-0"
               >
                 <X className="w-5 h-5" />
@@ -931,7 +984,7 @@ export const ComprovantesArea: React.FC = () => {
                   <span className="inline-flex items-center gap-1 text-[11px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 rounded-md">
                     <ShieldCheck className="w-3.5 h-3.5" />
                     Nota emitida antes do serviço (
-                    {new Date(selectedNota.dataEmissao).toLocaleDateString('pt-BR')})
+                    {formatDateBR(selectedNota.dataEmissao)})
                   </span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1039,10 +1092,19 @@ export const ComprovantesArea: React.FC = () => {
                             type="file"
                             multiple
                             accept="image/*,.pdf"
+                            disabled={processingFiles || uploading}
                             onChange={handleFilesSelected}
-                            className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5"
+                            className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5 disabled:opacity-60"
                           />
-                          {selectedFiles.length > 0 && (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            No celular, as fotos são reduzidas automaticamente. Se o navegador fechar ao usar a câmera, tire as fotos antes e escolha da galeria.
+                          </p>
+                          {processingFiles && (
+                            <span className="text-[10px] text-amber-700 font-semibold mt-1 block">
+                              {processingStatus || 'Processando arquivos...'}
+                            </span>
+                          )}
+                          {!processingFiles && selectedFiles.length > 0 && (
                             <span className="text-[10px] text-teal-700 font-semibold mt-1 block">
                               Selecionado(s): {selectedFiles.map((f) => f.file.name).join(', ')}
                             </span>
@@ -1105,25 +1167,27 @@ export const ComprovantesArea: React.FC = () => {
                         <div className="sm:col-span-2 flex flex-wrap justify-end gap-2.5 pt-1">
                           <button
                             type="submit"
-                            disabled={uploading}
-                            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-colors"
+                            disabled={uploading || processingFiles}
+                            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-colors"
                           >
                             <Plus className="w-4 h-4" />
-                            <span>Adicionar à Lista</span>
+                            <span>{processingFiles ? 'Processando...' : 'Adicionar à Lista'}</span>
                           </button>
                           <button
                             type="button"
                             onClick={handleSendAll}
-                            disabled={uploading || (stagedItems.length === 0 && selectedFiles.length === 0)}
+                            disabled={uploading || processingFiles || (stagedItems.length === 0 && selectedFiles.length === 0)}
                             className="px-5 py-2.5 bg-teal-600 hover:bg-teal-500 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-md transition-colors"
                           >
                             <Upload className="w-4 h-4" />
                             <span>
                               {uploading
                                 ? 'Enviando...'
-                                : stagedItems.length > 0
-                                  ? `Enviar Comprovantes (${stagedItems.length})`
-                                  : 'Enviar Comprovante(s)'}
+                                : processingFiles
+                                  ? 'Processando fotos...'
+                                  : stagedItems.length > 0
+                                    ? `Enviar Comprovantes (${stagedItems.length})`
+                                    : 'Enviar Comprovante(s)'}
                             </span>
                           </button>
                         </div>
@@ -1227,7 +1291,7 @@ export const ComprovantesArea: React.FC = () => {
                                     </span>
                                   </td>
                                   <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {new Date(item.data).toLocaleDateString('pt-BR')}
+                                    {formatDateBR(item.data)}
                                   </td>
                                   <td className="py-3 px-4 text-slate-700">
                                     <span className="block">{item.descricao}</span>
@@ -1297,7 +1361,7 @@ export const ComprovantesArea: React.FC = () => {
                                       )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                      {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                      {formatDateBR(comp.data)}
                                     </td>
                                     <td className="py-3 px-4 text-slate-700">
                                       <span className="block">{comp.descricao}</span>
@@ -1573,7 +1637,10 @@ export const ComprovantesArea: React.FC = () => {
                   </button>
                 )}
                 <button
-                  onClick={() => setSelectedRequestId(null)}
+                  onClick={() => {
+                    clearPendingAttachments();
+                    setSelectedRequestId(null);
+                  }}
                   className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300"
                 >
                   <X className="w-5 h-5" />
@@ -1603,7 +1670,7 @@ export const ComprovantesArea: React.FC = () => {
                     {selectedRequest.activityFinalizedByCollaborator && selectedRequest.status !== 'Finalizado' && (
                       <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
                         Atividade finalizada em{' '}
-                        {new Date(selectedRequest.activityFinalizedByCollaborator.date).toLocaleDateString('pt-BR')}
+                        {formatDateBR(selectedRequest.activityFinalizedByCollaborator.date)}
                       </span>
                     )}
                   </div>
@@ -1774,10 +1841,19 @@ export const ComprovantesArea: React.FC = () => {
                             type="file"
                             multiple
                             accept="image/*,.pdf"
+                            disabled={processingFiles || uploading}
                             onChange={handleFilesSelected}
-                            className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5"
+                            className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5 disabled:opacity-60"
                           />
-                          {selectedFiles.length > 0 && (
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            No celular, as fotos são reduzidas automaticamente. Se o navegador fechar ao usar a câmera, tire as fotos antes e escolha da galeria.
+                          </p>
+                          {processingFiles && (
+                            <span className="text-[10px] text-amber-700 font-semibold mt-1 block">
+                              {processingStatus || 'Processando arquivos...'}
+                            </span>
+                          )}
+                          {!processingFiles && selectedFiles.length > 0 && (
                             <span className="text-[10px] text-teal-700 font-semibold mt-1 block">
                               Selecionado(s): {selectedFiles.map((f) => f.file.name).join(', ')}
                             </span>
@@ -1840,25 +1916,27 @@ export const ComprovantesArea: React.FC = () => {
                         <div className="sm:col-span-2 flex flex-wrap justify-end gap-2.5 pt-1">
                           <button
                             type="submit"
-                            disabled={uploading}
-                            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-colors"
+                            disabled={uploading || processingFiles}
+                            className="px-4 py-2.5 bg-slate-900 hover:bg-slate-800 disabled:opacity-60 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-sm transition-colors"
                           >
                             <Plus className="w-4 h-4" />
-                            <span>Adicionar à Lista</span>
+                            <span>{processingFiles ? 'Processando...' : 'Adicionar à Lista'}</span>
                           </button>
                           <button
                             type="button"
                             onClick={handleSendAll}
-                            disabled={uploading || (stagedItems.length === 0 && selectedFiles.length === 0)}
+                            disabled={uploading || processingFiles || (stagedItems.length === 0 && selectedFiles.length === 0)}
                             className="px-5 py-2.5 bg-teal-600 hover:bg-teal-500 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded-xl text-xs font-bold flex items-center gap-2 shadow-md transition-colors"
                           >
                             <Upload className="w-4 h-4" />
                             <span>
                               {uploading
                                 ? 'Enviando...'
-                                : stagedItems.length > 0
-                                  ? `Enviar Comprovantes (${stagedItems.length})`
-                                  : 'Enviar Comprovante(s)'}
+                                : processingFiles
+                                  ? 'Processando fotos...'
+                                  : stagedItems.length > 0
+                                    ? `Enviar Comprovantes (${stagedItems.length})`
+                                    : 'Enviar Comprovante(s)'}
                             </span>
                           </button>
                         </div>
@@ -1968,7 +2046,7 @@ export const ComprovantesArea: React.FC = () => {
                                     </span>
                                   </td>
                                   <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {new Date(item.data).toLocaleDateString('pt-BR')}
+                                    {formatDateBR(item.data)}
                                   </td>
                                   <td className="py-3 px-4 text-slate-700">
                                     <span className="block">{item.descricao}</span>
@@ -2038,7 +2116,7 @@ export const ComprovantesArea: React.FC = () => {
                                       )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                      {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                      {formatDateBR(comp.data)}
                                     </td>
                                     <td className="py-3 px-4 text-slate-700">
                                       <span className="block">{comp.descricao}</span>
@@ -2480,7 +2558,7 @@ export const ComprovantesArea: React.FC = () => {
               </div>
               <p className="text-slate-700">{rejectTargetComp.descricao}</p>
               <p className="text-[11px] text-slate-500">
-                {new Date(rejectTargetComp.data).toLocaleDateString('pt-BR')} •{' '}
+                {formatDateBR(rejectTargetComp.data)} •{' '}
                 {rejectTargetComp.criadoPorNome}
               </p>
             </div>

@@ -4,6 +4,7 @@ import { StatusBadge } from '../StatusBadge';
 import { TimelineModal } from '../TimelineModal';
 import { History, FileText, Calendar, MapPin, Eye } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 export const OperatorHistory: React.FC = () => {
   const { requests, currentUser } = useApp();
@@ -61,7 +62,7 @@ export const OperatorHistory: React.FC = () => {
                       </span>
                     </td>
                     <td className="py-4 px-6 text-xs text-slate-600">
-                      {new Date(req.createdAt).toLocaleDateString('pt-BR')}
+                      {formatDateBR(req.createdAt)}
                     </td>
                     <td className="py-4 px-6 font-bold text-slate-900">
                       R$ {req.amountRequested.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}

@@ -4,6 +4,7 @@ import { useApp } from '../../context/AppContext';
 import { CadastroPrestador, NotaFiscalEquipe, NotaEquipeStatus } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { isImageFile, isPdfFile, isXmlFile } from '../../utils/fileHelpers';
+import { formatDateBR, getLocalDateString, parseLocalDate } from '../../utils/dateHelpers';
 import {
   FileSpreadsheet,
   Search,
@@ -49,7 +50,7 @@ export const NotaFiscaisArea: React.FC = () => {
   const [editingNota, setEditingNota] = useState<NotaFiscalEquipe | null>(null);
   const [selectedPrestador, setSelectedPrestador] = useState<CadastroPrestador | null>(null);
   const [numero, setNumero] = useState('');
-  const [dataEmissao, setDataEmissao] = useState(new Date().toISOString().slice(0, 10));
+  const [dataEmissao, setDataEmissao] = useState(getLocalDateString());
   const [valor, setValor] = useState('');
   const [descricao, setDescricao] = useState('');
   const [observacoes, setObservacoes] = useState('');
@@ -114,7 +115,7 @@ export const NotaFiscaisArea: React.FC = () => {
     setEditingNota(null);
     setSelectedPrestador(prestador);
     setNumero('');
-    setDataEmissao(new Date().toISOString().slice(0, 10));
+    setDataEmissao(getLocalDateString());
     setValor('');
     setDescricao('');
     setObservacoes('');
@@ -140,7 +141,8 @@ export const NotaFiscaisArea: React.FC = () => {
   };
 
   const validateDateNotBeyond90Days = (dateStr: string): boolean => {
-    const chosen = new Date(dateStr + 'T00:00:00');
+    const chosen = parseLocalDate(dateStr);
+    if (!chosen) return false;
     const maxFuture = new Date();
     maxFuture.setHours(0, 0, 0, 0);
     maxFuture.setDate(maxFuture.getDate() + 90);
@@ -244,7 +246,7 @@ export const NotaFiscaisArea: React.FC = () => {
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Notas Fiscais');
-    XLSX.writeFile(wb, `ameta_notas_fiscais_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(wb, `ameta_notas_fiscais_${getLocalDateString()}.xlsx`);
     logDownloadAuditoria(
       'nota',
       'exportacao-excel',
@@ -271,7 +273,7 @@ export const NotaFiscaisArea: React.FC = () => {
       details: [
         { label: 'Prestador', value: nota.prestadorNome },
         { label: 'CNPJ', value: nota.prestadorCnpj },
-        { label: 'Data de Emissão', value: new Date(nota.dataEmissao).toLocaleDateString('pt-BR') },
+        { label: 'Data de Emissão', value: formatDateBR(nota.dataEmissao) },
         { label: 'Valor', value: `R$ ${nota.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` },
         { label: 'Status', value: nota.status },
       ],
@@ -481,7 +483,7 @@ export const NotaFiscaisArea: React.FC = () => {
                         <div className="font-extrabold text-slate-900 text-sm">{nota.numero}</div>
                         <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-bold text-indigo-800 bg-indigo-50 border border-indigo-200 px-2 py-0.5 rounded-md">
                           <ShieldCheck className="w-3 h-3" />
-                          Nota emitida antes do serviço ({new Date(nota.dataEmissao).toLocaleDateString('pt-BR')})
+                          Nota emitida antes do serviço ({formatDateBR(nota.dataEmissao)})
                         </div>
                       </td>
                       <td className="py-4 px-5">
@@ -491,7 +493,7 @@ export const NotaFiscaisArea: React.FC = () => {
                         </div>
                       </td>
                       <td className="py-4 px-5 tabular-nums text-slate-700">
-                        {new Date(nota.dataEmissao).toLocaleDateString('pt-BR')}
+                        {formatDateBR(nota.dataEmissao)}
                       </td>
                       <td className="py-4 px-5 font-extrabold text-slate-900 tabular-nums">
                         R$ {nota.valor.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
@@ -743,7 +745,7 @@ export const NotaFiscaisArea: React.FC = () => {
                   <ShieldCheck className="w-3.5 h-3.5 text-indigo-400" />
                   <span>
                     Nota emitida antes do serviço •{' '}
-                    {new Date(fullscreenNota.dataEmissao).toLocaleDateString('pt-BR')}
+                    {formatDateBR(fullscreenNota.dataEmissao)}
                   </span>
                 </p>
               </div>

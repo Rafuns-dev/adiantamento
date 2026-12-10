@@ -24,6 +24,7 @@ import {
   getAmetaRequestBalance,
   getCollaboratorAmetaBalance,
 } from '../../utils/ametaBalance';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 export const MyRequests: React.FC = () => {
   const { requests, comprovantes, users, currentUser } = useApp();
@@ -237,8 +238,8 @@ export const MyRequests: React.FC = () => {
                       <td className="py-4 px-6 text-xs text-slate-600">
                         <span className="flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                          {new Date(req.startDate).toLocaleDateString('pt-BR')} a{' '}
-                          {new Date(req.endDate).toLocaleDateString('pt-BR')}
+                          {formatDateBR(req.startDate)} a{' '}
+                          {formatDateBR(req.endDate)}
                         </span>
                       </td>
 

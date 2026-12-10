@@ -11,6 +11,7 @@ import {
   isExternalRequest,
   round2,
 } from '../../utils/ametaBalance';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 import {
   BarChart3,
   FileSpreadsheet,
@@ -37,7 +38,7 @@ export const ReportsView: React.FC = () => {
 
   // Discount modal state
   const [activeDiscountReq, setActiveDiscountReq] = useState<AdvanceRequest | null>(null);
-  const [discountDate, setDiscountDate] = useState(new Date().toISOString().substring(0, 10));
+  const [discountDate, setDiscountDate] = useState(getLocalDateString());
   const [discountObs, setDiscountObs] = useState('');
   const [submittingDiscount, setSubmittingDiscount] = useState(false);
 
@@ -206,7 +207,7 @@ export const ReportsView: React.FC = () => {
         let liquidacaoText = 'Não se aplica';
         if (isExternal) {
           if (req.discount?.descontado) {
-            liquidacaoText = `Descontado em ${new Date(req.discount.data).toLocaleDateString('pt-BR')} (${req.discount.porNome})`;
+            liquidacaoText = `Descontado em ${formatDateBR(req.discount.data)} (${req.discount.porNome})`;
           } else if (isEligibleExternal) {
             liquidacaoText = 'Pendente de liquidação';
           } else {
@@ -219,7 +220,7 @@ export const ReportsView: React.FC = () => {
           Solicitante: req.operatorName,
           Perfil: isAmeta ? 'Vistoriador AMETA' : isExternal ? 'Vistoriador Externo' : req.requesterRole || '-',
           Destino: req.destination,
-          Data: new Date(req.createdAt).toLocaleDateString('pt-BR'),
+          Data: formatDateBR(req.createdAt),
           'Valor Solicitado (R$)': req.amountRequested || 0,
           'Saldo do Colaborador AMETA (R$)': isAmeta
             ? collabBal && collabBal.totalSaldo > 0
@@ -271,7 +272,7 @@ export const ReportsView: React.FC = () => {
       ];
       XLSX.utils.book_append_sheet(wb, wsReqs, 'Solicitações');
 
-      const today = new Date().toISOString().slice(0, 10);
+      const today = getLocalDateString();
       XLSX.writeFile(wb, `relatorio-adiantamentos-ameta-${today}.xlsx`);
       showFeedback('success', 'Planilha Excel (.xlsx) exportada com o resumo AMETA e o relatório geral!');
     } catch (err) {
@@ -294,7 +295,7 @@ export const ReportsView: React.FC = () => {
       return;
     }
     setActiveDiscountReq(req);
-    setDiscountDate(new Date().toISOString().substring(0, 10));
+    setDiscountDate(getLocalDateString());
     setDiscountObs('');
   };
 
@@ -662,7 +663,7 @@ export const ReportsView: React.FC = () => {
                       </td>
                       <td className="py-4 px-5 text-slate-700">{req.destination}</td>
                       <td className="py-4 px-5 text-slate-600 tabular-nums">
-                        {new Date(req.createdAt).toLocaleDateString('pt-BR')}
+                        {formatDateBR(req.createdAt)}
                       </td>
                       <td className="py-4 px-5 font-bold text-slate-900 tabular-nums">
                         {req.amountRequested > 0
@@ -706,7 +707,7 @@ export const ReportsView: React.FC = () => {
                             >
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               Descontado em{' '}
-                              {new Date(req.discount?.data || '').toLocaleDateString('pt-BR')} (
+                              {formatDateBR(req.discount?.data)} (
                               {req.discount?.porNome})
                             </span>
                             <button

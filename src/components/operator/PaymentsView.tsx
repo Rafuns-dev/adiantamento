@@ -3,6 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { DollarSign, Calendar, Download, Eye } from 'lucide-react';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { downloadFile } from '../../utils/fileHelpers';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 export const PaymentsView: React.FC = () => {
   const { requests, currentUser } = useApp();
@@ -71,7 +72,7 @@ export const PaymentsView: React.FC = () => {
                       <td className="py-4 px-6 text-xs text-slate-700">
                         <span className="flex items-center gap-1">
                           <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                          {req.payment?.date ? new Date(req.payment.date).toLocaleDateString('pt-BR') : '-'}
+                          {req.payment?.date ? formatDateBR(req.payment.date) : '-'}
                         </span>
                       </td>
                       <td className="py-4 px-6 text-xs">

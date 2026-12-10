@@ -4,7 +4,6 @@ import {
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
-  persistentMultipleTabManager,
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
@@ -15,8 +14,8 @@ const app = initializeApp(firebaseConfig);
 
 /**
  * `ignoreUndefinedProperties` evita o erro "Unsupported field value: undefined" do Firestore.
- * `persistentLocalCache` mantém os documentos já lidos em cache local (IndexedDB) entre abas e
- * recarregamentos, reduzindo drasticamente o consumo diário de unidades de leitura do Firestore.
+ * `persistentLocalCache` com limite enxuto (4 MB) preserva leitura offline/cache entre
+ * recarregamentos sem sobrecarregar a memória RAM de celulares Android.
  */
 function createDb() {
   try {
@@ -25,8 +24,7 @@ function createDb() {
       {
         ignoreUndefinedProperties: true,
         localCache: persistentLocalCache({
-          cacheSizeBytes: 20 * 1024 * 1024,
-          tabManager: persistentMultipleTabManager(),
+          cacheSizeBytes: 4 * 1024 * 1024,
         }),
       },
       firebaseConfig.firestoreDatabaseId

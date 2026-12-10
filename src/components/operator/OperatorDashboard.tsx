@@ -16,6 +16,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 interface OperatorDashboardProps {
   setCurrentTab: (tab: string) => void;
@@ -156,7 +157,7 @@ export const OperatorDashboard: React.FC<OperatorDashboardProps> = ({ setCurrent
                     <td className="py-4 px-6 text-xs text-slate-600">
                       <span className="flex items-center gap-1">
                         <Calendar className="w-3 h-3 text-slate-400" />
-                        {new Date(req.startDate).toLocaleDateString('pt-BR')} a {new Date(req.endDate).toLocaleDateString('pt-BR')}
+                        {formatDateBR(req.startDate)} a {formatDateBR(req.endDate)}
                       </span>
                     </td>
                     <td className="py-4 px-6 font-bold text-slate-900">

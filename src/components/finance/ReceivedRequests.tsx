@@ -33,12 +33,12 @@ import {
   isAmetaRequest,
   round2,
 } from '../../utils/ametaBalance';
+import { formatDateBR, parseLocalDate } from '../../utils/dateHelpers';
 
 function calcDays(startDate: string, endDate: string): number | null {
-  if (!startDate || !endDate) return null;
-  const start = new Date(startDate);
-  const end = new Date(endDate);
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return null;
+  const start = parseLocalDate(startDate);
+  const end = parseLocalDate(endDate);
+  if (!start || !end) return null;
   const diff = Math.round((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24)) + 1;
   return diff > 0 ? diff : 1;
 }
@@ -125,7 +125,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
     );
     const details: Array<{ label: string; value: string }> = [
       { label: 'Categoria', value: comp.categoria || 'Comprovante de Serviço' },
-      { label: 'Data', value: new Date(comp.data).toLocaleDateString('pt-BR') },
+      { label: 'Data', value: formatDateBR(comp.data) },
       { label: 'Descrição', value: comp.descricao },
       {
         label: 'Valor',
@@ -634,8 +634,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                   <div>
                     <span className="text-[11px] text-slate-500 font-semibold uppercase block">Período</span>
                     <span className="font-bold text-slate-900">
-                      {new Date(detailReq.startDate).toLocaleDateString('pt-BR')} a{' '}
-                      {new Date(detailReq.endDate).toLocaleDateString('pt-BR')}
+                      {formatDateBR(detailReq.startDate)} a{' '}
+                      {formatDateBR(detailReq.endDate)}
                     </span>
                     {calcDays(detailReq.startDate, detailReq.endDate) && (
                       <span className="ml-2 text-[11px] font-semibold text-teal-700 bg-teal-50 px-2 py-0.5 rounded-md border border-teal-200">
@@ -829,7 +829,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       <div className="mt-2 text-[11px] text-slate-600 bg-white p-2.5 rounded-lg border border-slate-200 space-y-0.5">
                         <span className="font-bold text-slate-800 block">
                           Baixa concluída por {detailReq.darBaixaDetails.authorName} em{' '}
-                          {new Date(detailReq.darBaixaDetails.date).toLocaleDateString('pt-BR')}
+                          {formatDateBR(detailReq.darBaixaDetails.date)}
                         </span>
                         {detailReq.darBaixaDetails.note && (
                           <span className="block text-slate-600">Obs: {detailReq.darBaixaDetails.note}</span>
@@ -933,7 +933,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-600 tabular-nums whitespace-nowrap">
-                                  {new Date(comp.data).toLocaleDateString('pt-BR')}
+                                  {formatDateBR(comp.data)}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-700">
                                   <span className="block">{comp.descricao}</span>
@@ -1114,7 +1114,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                                   </span>
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-600 tabular-nums whitespace-nowrap">
-                                  {new Date(exp.date).toLocaleDateString('pt-BR')}
+                                  {formatDateBR(exp.date)}
                                 </td>
                                 <td className="py-2.5 px-3 text-slate-700">
                                   <span className="block">{exp.description}</span>
@@ -1194,7 +1194,7 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                                             { label: 'Categoria', value: exp.category },
                                             {
                                               label: 'Data',
-                                              value: new Date(exp.date).toLocaleDateString('pt-BR'),
+                                              value: formatDateBR(exp.date),
                                             },
                                             { label: 'Descrição', value: exp.description },
                                             { label: 'Valor', value: formatBRL(exp.amount) },
@@ -1428,8 +1428,8 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
                       {activeModalReq.project ? ` • Projeto ${activeModalReq.project}` : ''}
                     </span>
                     <span>
-                      {new Date(activeModalReq.startDate).toLocaleDateString('pt-BR')} a{' '}
-                      {new Date(activeModalReq.endDate).toLocaleDateString('pt-BR')}
+                      {formatDateBR(activeModalReq.startDate)} a{' '}
+                      {formatDateBR(activeModalReq.endDate)}
                     </span>
                   </div>
                   <p className="text-slate-900 font-semibold whitespace-pre-line">{activeModalReq.purpose}</p>

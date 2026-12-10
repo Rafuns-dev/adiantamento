@@ -5,6 +5,7 @@ import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
 import { FileCheck, CheckCircle2, XCircle, Eye, Search, X, RotateCcw } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
+import { formatDateBR } from '../../utils/dateHelpers';
 
 export const InvoiceReview: React.FC = () => {
   const { requests, reviewInvoice } = useApp();
@@ -195,7 +196,7 @@ export const InvoiceReview: React.FC = () => {
                     </div>
                     <div className="flex justify-between">
                       <span className="text-slate-500">Data Emissão:</span>
-                      <span>{new Date(inv.emissionDate).toLocaleDateString('pt-BR')}</span>
+                      <span>{formatDateBR(inv.emissionDate)}</span>
                     </div>
                     <div className="flex justify-between pt-2 border-t border-slate-200">
                       <span className="text-slate-500 font-semibold">Valor da NF:</span>

@@ -5,6 +5,7 @@ import { DocumentViewerModal } from '../DocumentViewerModal';
 import { TimelineModal } from '../TimelineModal';
 import { RollbackModal } from '../RollbackModal';
 import { prepareUploadFile } from '../../utils/fileHelpers';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 import {
   ArrowRightLeft,
   PlusCircle,
@@ -70,7 +71,7 @@ export const ReimbursementsView: React.FC = () => {
 
   // Item being added
   const [itemCategory, setItemCategory] = useState<ExpenseCategory>('Alimentação');
-  const [itemDate, setItemDate] = useState(new Date().toISOString().substring(0, 10));
+  const [itemDate, setItemDate] = useState(getLocalDateString());
   const [itemAmount, setItemAmount] = useState('');
   const [itemDesc, setItemDesc] = useState('');
   const [itemFileName, setItemFileName] = useState('');
@@ -128,11 +129,13 @@ export const ReimbursementsView: React.FC = () => {
     setFormError('');
     setUploadingItem(true);
     try {
-      const prepared = await prepareUploadFile(file, 960, 0.65);
+      const prepared = await prepareUploadFile(file, 720, 0.55);
       setItemFileName(prepared.file.name || file.name);
       setItemFileData(prepared.dataUrl);
-    } catch {
-      setFormError('Erro ao carregar recibo. Tente novamente.');
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Erro ao carregar recibo. Tente novamente.'
+      );
     } finally {
       setUploadingItem(false);
       e.target.value = '';
@@ -148,6 +151,12 @@ export const ReimbursementsView: React.FC = () => {
     }
     if (!itemFileName && !itemFileData) {
       setFormError('Selecione o arquivo do comprovante (foto ou PDF).');
+      return;
+    }
+    const currentBytes = items.reduce((sum, it) => sum + (it.arquivoData?.length || 0), 0);
+    const incomingBytes = itemFileData?.length || 0;
+    if (currentBytes + incomingBytes > 850_000) {
+      setFormError('Os anexos deste reembolso atingiram o limite máximo de tamanho por envio. Remova um item ou envie uma imagem menor.');
       return;
     }
     const newItem = {
@@ -497,9 +506,13 @@ export const ReimbursementsView: React.FC = () => {
                     <input
                       type="file"
                       accept="image/*,application/pdf"
+                      disabled={uploadingItem || submitting}
                       onChange={handleReceiptFileChange}
-                      className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-purple-600 file:text-white file:font-semibold hover:file:bg-purple-500 cursor-pointer"
+                      className="w-full text-[11px] text-slate-500 file:mr-2 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-purple-600 file:text-white file:font-semibold hover:file:bg-purple-500 cursor-pointer disabled:opacity-60"
                     />
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      No celular, as fotos são reduzidas automaticamente. Se o navegador fechar ao usar a câmera, tire as fotos antes e escolha da galeria.
+                    </p>
                   </div>
                 </div>
 
@@ -689,8 +702,8 @@ export const ReimbursementsView: React.FC = () => {
                           <td className="py-4 px-6">
                             <span className="font-medium text-slate-800 block">{req.destination}</span>
                             <span className="text-[11px] text-slate-500">
-                              {req.startDate ? new Date(req.startDate).toLocaleDateString('pt-BR') : '-'} até{' '}
-                              {req.endDate ? new Date(req.endDate).toLocaleDateString('pt-BR') : '-'}
+                              {req.startDate ? formatDateBR(req.startDate) : '-'} até{' '}
+                              {req.endDate ? formatDateBR(req.endDate) : '-'}
                             </span>
                           </td>
                           <td className="py-4 px-6 max-w-xs">

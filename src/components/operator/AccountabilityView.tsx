@@ -5,6 +5,7 @@ import { Receipt, Plus, Trash2, Calculator, CheckCircle2, Eye, X, Lock, AlertCir
 import { AdvanceRequest, ExpenseCategory, ExpenseItem } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { prepareUploadFile } from '../../utils/fileHelpers';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 
 export const AccountabilityView: React.FC = () => {
   const { requests, currentUser, submitAccountability } = useApp();
@@ -25,7 +26,7 @@ export const AccountabilityView: React.FC = () => {
 
   // Expense form state
   const [category, setCategory] = useState<ExpenseCategory>('Hospedagem');
-  const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
+  const [date, setDate] = useState(getLocalDateString());
   const [amount, setAmount] = useState('');
   const [description, setDescription] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
@@ -54,6 +55,13 @@ export const AccountabilityView: React.FC = () => {
   const handleAddExpense = (e: React.FormEvent) => {
     e.preventDefault();
     if (!amount || !description || readingFile) return;
+    const currentBytes = expenses.reduce((sum, it) => sum + (it.receiptData?.length || 0), 0);
+    const incomingBytes = receiptData?.length || 0;
+    if (currentBytes + incomingBytes > 850_000) {
+      setErrorMsg('Os anexos desta prestação atingiram o limite máximo de tamanho por envio. Remova um lançamento ou envie uma imagem menor.');
+      return;
+    }
+    setErrorMsg('');
     const newItem: ExpenseItem = {
       id: 'exp-' + Date.now() + Math.random().toString(36).substr(2, 3),
       category,
@@ -282,24 +290,32 @@ export const AccountabilityView: React.FC = () => {
                         ref={fileInputRef}
                         type="file"
                         accept="image/*,.pdf,.xml"
+                        disabled={readingFile || submitting}
                         onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (!file) return;
                           setErrorMsg('');
                           setReadingFile(true);
                           try {
-                            const prepared = await prepareUploadFile(file, 960, 0.65);
+                            const prepared = await prepareUploadFile(file, 720, 0.55);
                             setReceiptUrl(prepared.file.name || file.name);
                             setReceiptData(prepared.dataUrl);
-                          } catch {
-                            setErrorMsg('Não foi possível ler a imagem/arquivo selecionado.');
+                          } catch (err) {
+                            setErrorMsg(
+                              err instanceof Error
+                                ? err.message
+                                : 'Não foi possível ler a imagem/arquivo selecionado.'
+                            );
                           } finally {
                             setReadingFile(false);
                             e.target.value = '';
                           }
                         }}
-                        className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5"
+                        className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5 disabled:opacity-60"
                       />
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        No celular, as fotos são reduzidas automaticamente. Se o navegador fechar ao usar a câmera, tire as fotos antes e escolha da galeria.
+                      </p>
                       {readingFile && (
                         <span className="text-[10px] text-amber-700 font-semibold mt-1 block">
                           Processando foto...
@@ -410,7 +426,7 @@ export const AccountabilityView: React.FC = () => {
                                 )}
                               </td>
                               <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                {new Date(exp.date).toLocaleDateString('pt-BR')}
+                                {formatDateBR(exp.date)}
                               </td>
                               <td className="py-3 px-4 text-slate-700">
                                 <span className="block">{exp.description}</span>
@@ -553,7 +569,7 @@ export const AccountabilityView: React.FC = () => {
           fileData={viewingExpense.receiptData}
           details={[
             { label: 'Categoria', value: viewingExpense.category },
-            { label: 'Data', value: new Date(viewingExpense.date).toLocaleDateString('pt-BR') },
+            { label: 'Data', value: formatDateBR(viewingExpense.date) },
             { label: 'Descrição', value: viewingExpense.description },
             { label: 'Valor', value: `R$ ${viewingExpense.amount.toFixed(2)}` },
           ]}

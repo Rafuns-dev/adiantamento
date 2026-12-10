@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AdvanceRequest } from '../types';
 import { X, CheckCircle, Clock, Shield, User, FileText, DollarSign, KeyRound, Eye, Receipt } from 'lucide-react';
 import { DocumentViewerModal } from './DocumentViewerModal';
+import { formatDateBR, formatDateTimeBR } from '../utils/dateHelpers';
 
 interface TimelineModalProps {
   request: AdvanceRequest;
@@ -58,7 +59,7 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
               <div>
                 <span className="text-slate-500 block text-xs">Período</span>
                 <span className="font-semibold text-slate-800">
-                  {new Date(request.startDate).toLocaleDateString('pt-BR')} a {new Date(request.endDate).toLocaleDateString('pt-BR')}
+                  {formatDateBR(request.startDate)} a {formatDateBR(request.endDate)}
                 </span>
               </div>
               <div>
@@ -168,7 +169,7 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
                       {item.title}
                     </h4>
                     <span className="text-xs text-slate-500 font-medium">
-                      {new Date(item.date).toLocaleString('pt-BR')}
+                      {formatDateTimeBR(item.date)}
                     </span>
                   </div>
 

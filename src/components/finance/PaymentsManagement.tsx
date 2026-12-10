@@ -27,6 +27,7 @@ import {
 import { AdvanceRequest } from '../../types';
 import { prepareUploadFile } from '../../utils/fileHelpers';
 import { formatBRL } from '../../utils/ametaBalance';
+import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 
 type PaymentTab =
   | 'adiantamentos-externa'
@@ -44,7 +45,7 @@ export const PaymentsManagement: React.FC = () => {
   // Adiantamento payment state
   const [activeReq, setActiveReq] = useState<AdvanceRequest | null>(null);
   const [amountPaid, setAmountPaid] = useState('');
-  const [date, setDate] = useState(new Date().toISOString().substring(0, 10));
+  const [date, setDate] = useState(getLocalDateString());
   const [method, setMethod] = useState<'PIX' | 'Transferência Bancária' | 'DOC/TED'>('PIX');
   const [transactionId, setTransactionId] = useState('');
   const [receiptUrl, setReceiptUrl] = useState('');
@@ -58,7 +59,7 @@ export const PaymentsManagement: React.FC = () => {
   // Reembolso payment state
   const [activeReimbReq, setActiveReimbReq] = useState<AdvanceRequest | null>(null);
   const [reimbAmount, setReimbAmount] = useState('');
-  const [reimbDate, setReimbDate] = useState(new Date().toISOString().substring(0, 10));
+  const [reimbDate, setReimbDate] = useState(getLocalDateString());
   const [reimbMethod, setReimbMethod] = useState<'PIX' | 'Transferência Bancária'>('PIX');
   const [reimbReceiptUrl, setReimbReceiptUrl] = useState('');
   const [reimbReceiptData, setReimbReceiptData] = useState<string | undefined>(undefined);
@@ -183,7 +184,7 @@ export const PaymentsManagement: React.FC = () => {
       ? req.amountRequested
       : req.invoice?.amount || 0;
     setAmountPaid(isZeroNet ? '0' : defaultAmount > 0 ? String(defaultAmount) : '');
-    setDate(new Date().toISOString().substring(0, 10));
+    setDate(getLocalDateString());
     setMethod(req.invoice?.paymentPreference === 'Depósito' ? 'Transferência Bancária' : 'PIX');
     setTransactionId(isZeroNet ? 'COMPENSACAO-SALDO' : 'PIX' + Math.floor(Math.random() * 1000000000));
     setReceiptUrl('');
@@ -205,11 +206,15 @@ export const PaymentsManagement: React.FC = () => {
     }
     setUploadingReceipt(true);
     try {
-      const prepared = await prepareUploadFile(file, 960, 0.65);
+      const prepared = await prepareUploadFile(file, 720, 0.55);
       setReceiptUrl(prepared.file.name || file.name);
       setReceiptData(prepared.dataUrl);
-    } catch {
-      setPaymentError('Erro ao carregar o arquivo. Tente outro comprovante (PDF, JPG ou PNG).');
+    } catch (err) {
+      setPaymentError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao carregar o arquivo. Tente outro comprovante (PDF, JPG ou PNG).'
+      );
       setReceiptUrl('');
       setReceiptData(undefined);
     } finally {
@@ -265,7 +270,7 @@ export const PaymentsManagement: React.FC = () => {
     setActiveReimbReq(req);
     const defaultAmount = req.reimbursement?.amount || req.amountRequested || 0;
     setReimbAmount(defaultAmount > 0 ? String(defaultAmount) : '');
-    setReimbDate(new Date().toISOString().substring(0, 10));
+    setReimbDate(getLocalDateString());
     setReimbMethod('PIX');
     setReimbReceiptUrl('');
     setReimbReceiptData(undefined);
@@ -287,11 +292,13 @@ export const PaymentsManagement: React.FC = () => {
     }
     setUploadingReimbReceipt(true);
     try {
-      const prepared = await prepareUploadFile(file, 960, 0.65);
+      const prepared = await prepareUploadFile(file, 720, 0.55);
       setReimbReceiptUrl(prepared.file.name || file.name);
       setReimbReceiptData(prepared.dataUrl);
-    } catch {
-      setReimbError('Erro ao carregar o comprovante do reembolso.');
+    } catch (err) {
+      setReimbError(
+        err instanceof Error ? err.message : 'Erro ao carregar o comprovante do reembolso.'
+      );
       setReimbReceiptUrl('');
       setReimbReceiptData(undefined);
     } finally {
@@ -907,7 +914,7 @@ export const PaymentsManagement: React.FC = () => {
                           </td>
                           <td className="py-4 px-6 text-slate-600">
                             <span className="font-bold block">
-                              {pay?.date ? new Date(pay.date).toLocaleDateString('pt-BR') : '-'}
+                              {pay?.date ? formatDateBR(pay.date) : '-'}
                             </span>
                             <span className="text-[11px] text-slate-500">{pay?.method || 'PIX'}</span>
                           </td>
