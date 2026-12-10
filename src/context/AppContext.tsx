@@ -44,6 +44,7 @@ import {
   criarNotificacaoFirestore,
   excluirComprovanteFirestore,
   excluirNotaFirestore,
+  fetchLatestRequestCodesFirestore,
   fetchUserProfileFirestore,
   getAuthenticatedDownloadUrl,
   marcarNotificacaoLidaFirestore,
@@ -374,7 +375,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       try {
-        let profile = await fetchUserProfileFirestore(fbUser.uid);
+        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        let profile = await Promise.race([
+          fetchUserProfileFirestore(fbUser.uid),
+          new Promise<never>((_, reject) => {
+            timeoutId = setTimeout(
+              () => reject(new Error('Tempo limite excedido ao carregar seu perfil no Firebase.')),
+              12000
+            );
+          }),
+        ]).finally(() => {
+          if (timeoutId) clearTimeout(timeoutId);
+        });
 
         if (!profile && fbUser.email === BOOTSTRAP_ADMIN_EMAIL && fbUser.emailVerified) {
           const adminBootstrap: User = {
@@ -642,24 +654,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   };
 
-  const nextRequestCode = (): string => {
-    const prefix = `ADV-${new Date().getFullYear()}-`;
-    const max = requests.reduce((acc, r) => {
-      if (!r.code || !r.code.startsWith(prefix)) return acc;
-      const n = parseInt(r.code.slice(prefix.length), 10);
+  const computeNextCode = (prefix: string, extraCodes: string[]): string => {
+    const allCodes = [...requests.map((r) => r.code), ...extraCodes];
+    const max = allCodes.reduce((acc, code) => {
+      if (!code || !code.startsWith(prefix)) return acc;
+      const n = parseInt(code.slice(prefix.length), 10);
       return Number.isNaN(n) ? acc : Math.max(acc, n);
     }, 0);
     return `${prefix}${String(max + 1).padStart(3, '0')}`;
   };
 
-  const nextReimbursementCode = (): string => {
+  const nextRequestCodeAsync = async (): Promise<string> => {
+    const prefix = `ADV-${new Date().getFullYear()}-`;
+    const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'financeiro';
+    const extraCodes = isAdmin ? [] : await fetchLatestRequestCodesFirestore();
+    return computeNextCode(prefix, extraCodes);
+  };
+
+  const nextReimbursementCodeAsync = async (): Promise<string> => {
     const prefix = `REE-${new Date().getFullYear()}-`;
-    const max = requests.reduce((acc, r) => {
-      if (!r.code || !r.code.startsWith(prefix)) return acc;
-      const n = parseInt(r.code.slice(prefix.length), 10);
-      return Number.isNaN(n) ? acc : Math.max(acc, n);
-    }, 0);
-    return `${prefix}${String(max + 1).padStart(3, '0')}`;
+    const isAdmin = currentUser?.role === 'admin' || currentUser?.role === 'financeiro';
+    const extraCodes = isAdmin ? [] : await fetchLatestRequestCodesFirestore();
+    return computeNextCode(prefix, extraCodes);
   };
 
   const rollbackRequest = async (id: string, motivo: string): Promise<boolean> => {
@@ -866,7 +882,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }>;
   }): Promise<boolean> => {
     if (!currentUser) return false;
-    const newCode = nextReimbursementCode();
+    const newCode = await nextReimbursementCodeAsync();
     const now = new Date().toISOString();
     const newReq: AdvanceRequest = {
       id: 'req-reimb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
@@ -931,7 +947,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     amountRequested?: number;
   }): Promise<boolean> => {
     if (!currentUser) return false;
-    const newCode = nextRequestCode();
+    const newCode = await nextRequestCodeAsync();
     const now = new Date().toISOString();
     const reqType = data.requestType || 'adiantamento';
     const newReq: AdvanceRequest = {
@@ -2138,7 +2154,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let arquivoData: string | undefined;
 
     if (file) {
-      const prepared = await prepareUploadFile(file, 1280, 0.72);
+      const prepared = await prepareUploadFile(file, 960, 0.65);
       if (prepared.dataUrl.length > 880_000) {
         throw new Error(
           'O arquivo selecionado é muito grande (máx. ~600 KB para PDF/XML). Envie uma foto ou um arquivo menor.'
@@ -2220,7 +2236,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let arquivoData = existing.arquivoData;
 
     if (file) {
-      const prepared = await prepareUploadFile(file, 1280, 0.72);
+      const prepared = await prepareUploadFile(file, 960, 0.65);
       if (prepared.dataUrl.length > 880_000) {
         throw new Error(
           'O arquivo selecionado é muito grande (máx. ~600 KB para PDF/XML). Envie uma foto ou um arquivo menor.'
@@ -2327,10 +2343,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const compId = 'comp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5);
 
-    const prepared = await prepareUploadFile(file, 1200, 0.72);
+    const prepared = await prepareUploadFile(file, 960, 0.65);
     const uploadTargetFile = prepared.file;
     const validMime: ComprovanteServico['tipo'] =
-      uploadTargetFile.type === 'image/jpeg' || uploadTargetFile.type === 'image/png'
+      uploadTargetFile.type === 'image/jpeg' ||
+      uploadTargetFile.type === 'image/png' ||
+      uploadTargetFile.type === 'image/webp'
         ? uploadTargetFile.type
         : 'application/pdf';
 

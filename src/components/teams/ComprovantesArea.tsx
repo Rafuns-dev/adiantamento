@@ -178,29 +178,48 @@ export const ComprovantesArea: React.FC = () => {
     };
   };
 
+  const revokePreview = (url?: string) => {
+    if (url && url.startsWith('blob:')) {
+      URL.revokeObjectURL(url);
+    }
+  };
+
   const handleFilesSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMsg('');
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
+
+    if (selectedFiles.length + files.length > 6) {
+      setErrorMsg('Selecione no máximo 6 arquivos por vez para evitar travamento de memória no celular.');
+      e.target.value = '';
+      return;
+    }
 
     const validItems: Array<{ file: File; previewUrl?: string }> = [];
     for (const rawFile of files) {
       const isImg = isImageFile(rawFile);
       const isPdf = isPdfFile(rawFile);
       if (!isImg && !isPdf) {
+        validItems.forEach((v) => revokePreview(v.previewUrl));
         setErrorMsg(`Arquivo "${rawFile.name}" rejeitado. Envie foto (JPG, PNG, WEBP) ou PDF.`);
+        e.target.value = '';
         return;
       }
       if (!isImg && rawFile.size > 600 * 1024) {
+        validItems.forEach((v) => revokePreview(v.previewUrl));
         setErrorMsg(`PDF "${rawFile.name}" ultrapassa 600 KB. Envie uma foto (JPG/PNG) que será comprimida automaticamente.`);
+        e.target.value = '';
         return;
       }
       if (isImg && rawFile.size > 25 * 1024 * 1024) {
+        validItems.forEach((v) => revokePreview(v.previewUrl));
         setErrorMsg(`Foto "${rawFile.name}" ultrapassa o limite de 25 MB.`);
+        e.target.value = '';
         return;
       }
-      const prepared = await prepareUploadFile(rawFile, 1280, 0.74);
-      validItems.push({ file: prepared.file, previewUrl: prepared.dataUrl });
+      const prepared = await prepareUploadFile(rawFile, 960, 0.65);
+      const objectPreviewUrl = URL.createObjectURL(prepared.file);
+      validItems.push({ file: prepared.file, previewUrl: objectPreviewUrl });
     }
 
     setSelectedFiles((prev) => [...prev, ...validItems]);
@@ -249,7 +268,11 @@ export const ComprovantesArea: React.FC = () => {
   };
 
   const handleRemoveStaged = (localId: string) => {
-    setStagedItems((prev) => prev.filter((item) => item.localId !== localId));
+    setStagedItems((prev) => {
+      const removed = prev.find((item) => item.localId === localId);
+      if (removed) revokePreview(removed.previewUrl);
+      return prev.filter((item) => item.localId !== localId);
+    });
   };
 
   const sendItemsToServer = async (itemsToSend: StagedComprovanteItem[]) => {
@@ -289,6 +312,8 @@ export const ComprovantesArea: React.FC = () => {
       if (selectedNota) {
         setSelectedNota((prev) => (prev ? { ...prev, status: 'Comprovada' } : null));
       }
+      itemsToSend.forEach((it) => revokePreview(it.previewUrl));
+      selectedFiles.forEach((sf) => revokePreview(sf.previewUrl));
       setStagedItems([]);
       setSelectedFiles([]);
       setValorInput('');
@@ -1048,7 +1073,11 @@ export const ComprovantesArea: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                                    setSelectedFiles((prev) => {
+                                      const removed = prev[idx];
+                                      if (removed) revokePreview(removed.previewUrl);
+                                      return prev.filter((_, i) => i !== idx);
+                                    })
                                   }
                                   className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center"
                                 >
@@ -1779,7 +1808,11 @@ export const ComprovantesArea: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() =>
-                                    setSelectedFiles((prev) => prev.filter((_, i) => i !== idx))
+                                    setSelectedFiles((prev) => {
+                                      const removed = prev[idx];
+                                      if (removed) revokePreview(removed.previewUrl);
+                                      return prev.filter((_, i) => i !== idx);
+                                    })
                                   }
                                   className="absolute -top-2 -right-2 w-5 h-5 rounded-full bg-red-600 text-white text-[10px] font-bold flex items-center justify-center"
                                 >

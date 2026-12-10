@@ -125,26 +125,29 @@ export const ReimbursementsView: React.FC = () => {
   const handleReceiptFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setFormError('');
     setUploadingItem(true);
     try {
-      const prepared = await prepareUploadFile(file, 1280, 0.75);
+      const prepared = await prepareUploadFile(file, 960, 0.65);
       setItemFileName(prepared.file.name || file.name);
       setItemFileData(prepared.dataUrl);
     } catch {
-      alert('Erro ao carregar recibo. Tente novamente.');
+      setFormError('Erro ao carregar recibo. Tente novamente.');
     } finally {
       setUploadingItem(false);
+      e.target.value = '';
     }
   };
 
   const handleAddReceiptItem = () => {
+    setFormError('');
     const val = parseFloat(itemAmount);
     if (!val || val <= 0) {
-      alert('Informe o valor válido do comprovante de despesa.');
+      setFormError('Informe o valor válido do comprovante de despesa.');
       return;
     }
     if (!itemFileName && !itemFileData) {
-      alert('Selecione o arquivo do comprovante (foto ou PDF).');
+      setFormError('Selecione o arquivo do comprovante (foto ou PDF).');
       return;
     }
     const newItem = {

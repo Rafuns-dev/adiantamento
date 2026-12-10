@@ -94,11 +94,11 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
 
   useEffect(() => {
     return () => {
-      if (blobUrl && blobUrl.startsWith('blob:')) {
+      if (blobUrl && blobUrl.startsWith('blob:') && currentFileData?.startsWith('data:')) {
         URL.revokeObjectURL(blobUrl);
       }
     };
-  }, [blobUrl]);
+  }, [blobUrl, currentFileData]);
 
   useEffect(() => {
     if (detectedType !== 'xml' || !isStorageRef || !resolvedUrl) return;

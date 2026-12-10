@@ -288,13 +288,14 @@ export const AccountabilityView: React.FC = () => {
                           setErrorMsg('');
                           setReadingFile(true);
                           try {
-                            const prepared = await prepareUploadFile(file, 1200, 0.72);
+                            const prepared = await prepareUploadFile(file, 960, 0.65);
                             setReceiptUrl(prepared.file.name || file.name);
                             setReceiptData(prepared.dataUrl);
                           } catch {
                             setErrorMsg('Não foi possível ler a imagem/arquivo selecionado.');
                           } finally {
                             setReadingFile(false);
+                            e.target.value = '';
                           }
                         }}
                         className="w-full text-xs text-slate-600 file:mr-3 file:py-2 file:px-3 file:rounded-xl file:border-0 file:text-xs file:font-bold file:bg-teal-50 file:text-teal-700 hover:file:bg-teal-100 cursor-pointer bg-slate-50 border border-slate-200 rounded-xl p-1.5"

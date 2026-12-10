@@ -205,7 +205,7 @@ export const PaymentsManagement: React.FC = () => {
     }
     setUploadingReceipt(true);
     try {
-      const prepared = await prepareUploadFile(file, 1280, 0.75);
+      const prepared = await prepareUploadFile(file, 960, 0.65);
       setReceiptUrl(prepared.file.name || file.name);
       setReceiptData(prepared.dataUrl);
     } catch {
@@ -214,6 +214,7 @@ export const PaymentsManagement: React.FC = () => {
       setReceiptData(undefined);
     } finally {
       setUploadingReceipt(false);
+      e.target.value = '';
     }
   };
 
@@ -286,7 +287,7 @@ export const PaymentsManagement: React.FC = () => {
     }
     setUploadingReimbReceipt(true);
     try {
-      const prepared = await prepareUploadFile(file, 1280, 0.75);
+      const prepared = await prepareUploadFile(file, 960, 0.65);
       setReimbReceiptUrl(prepared.file.name || file.name);
       setReimbReceiptData(prepared.dataUrl);
     } catch {
@@ -295,6 +296,7 @@ export const PaymentsManagement: React.FC = () => {
       setReimbReceiptData(undefined);
     } finally {
       setUploadingReimbReceipt(false);
+      e.target.value = '';
     }
   };
 

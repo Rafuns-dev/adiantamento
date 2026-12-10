@@ -82,7 +82,7 @@ export interface ComprovanteServico {
   arquivoPath: string;
   arquivoNome?: string;
   arquivoData?: string;
-  tipo: 'application/pdf' | 'image/jpeg' | 'image/png';
+  tipo: 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp';
   tamanho: number;
   criadoPorUid: string;
   criadoPorNome: string;

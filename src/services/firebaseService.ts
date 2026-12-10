@@ -5,6 +5,7 @@ import {
   updateDoc,
   deleteDoc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   orderBy,
@@ -490,47 +491,87 @@ export interface SubscribeCallbacks {
   onError: (collectionName: string, error: unknown) => void;
 }
 
+export async function fetchLatestRequestCodesFirestore(): Promise<string[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'solicitacoes'), orderBy('createdAt', 'desc'), limit(40))
+    );
+    return snap.docs
+      .map((d) => String(d.data()?.code || ''))
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Abre as escutas em tempo real do Firestore conforme o perfil do usuário logado.
- * Cada perfil só assina as coleções que as regras (firestore.rules) permitem ler;
- * assinar uma coleção proibida geraria erro de permissão.
+ * Perfis individuais (operador, vistoria_ameta, vistoria_nota) só escutam as próprias solicitações
+ * e os documentos pertinentes ao seu fluxo, evitando baixar dezenas de megabytes de anexos alheios
+ * na memória RAM de celulares.
  */
 export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => void {
   const unsubs: Array<() => void> = [];
   const isAdmin = callbacks.role === 'admin' || callbacks.role === 'financeiro';
   const canReadNotasAndCadastros = isAdmin || callbacks.role === 'vistoria_nota';
-  const canReadComprovantes = isAdmin || callbacks.role === 'vistoria_ameta';
+  const isAmeta = callbacks.role === 'vistoria_ameta';
 
   const fail = (name: string) => (err: unknown) => {
     console.error(`Falha ao ler "${name}" do Firestore:`, err);
     callbacks.onError(name, err);
   };
 
-  // Solicitações de adiantamento (todos os perfis internos, limitado para preservar cota)
-  unsubs.push(
-    onSnapshot(
-      query(collection(db, 'solicitacoes'), orderBy('createdAt', 'desc'), limit(250)),
-      (snap) => {
-        callbacks.onRequests(
-          snap.docs.map((d) => {
-            const data = d.data();
-            return {
-              ...(data as Omit<AdvanceRequest, 'id' | 'createdAt'>),
-              id: d.id,
-              createdAt: toIsoString(data.createdAt),
-            };
-          })
-        );
-      },
-      fail('solicitacoes')
-    )
-  );
+  // Solicitações de adiantamento: Admin/Financeiro veem fila da empresa; demais perfis veem apenas as próprias
+  if (isAdmin) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'solicitacoes'), orderBy('createdAt', 'desc'), limit(160)),
+        (snap) => {
+          callbacks.onRequests(
+            snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                ...(data as Omit<AdvanceRequest, 'id' | 'createdAt'>),
+                id: d.id,
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+          );
+        },
+        fail('solicitacoes')
+      )
+    );
+  } else {
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'solicitacoes'),
+          where('operatorId', '==', callbacks.uid),
+          limit(80)
+        ),
+        (snap) => {
+          const items = snap.docs
+            .map((d) => {
+              const data = d.data();
+              return {
+                ...(data as Omit<AdvanceRequest, 'id' | 'createdAt'>),
+                id: d.id,
+                createdAt: toIsoString(data.createdAt),
+              };
+            })
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+          callbacks.onRequests(items);
+        },
+        fail('solicitacoes')
+      )
+    );
+  }
 
   // Auditoria: apenas Administrador / Financeiro visualizam a tela de Auditoria
   if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'auditoria'), orderBy('criadoEm', 'desc'), limit(150)),
+        query(collection(db, 'auditoria'), orderBy('criadoEm', 'desc'), limit(80)),
         (snap) => {
           callbacks.onAuditoria(
             snap.docs.map((d) => {
@@ -552,7 +593,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
   if (canReadNotasAndCadastros) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'cadastros'), orderBy('criadoEm', 'desc'), limit(250)),
+        query(collection(db, 'cadastros'), orderBy('criadoEm', 'desc'), limit(150)),
         (snap) => {
           callbacks.onCadastros(
             snap.docs.map((d) => {
@@ -572,7 +613,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'notas'), orderBy('criadoEm', 'desc'), limit(250)),
+        query(collection(db, 'notas'), orderBy('criadoEm', 'desc'), limit(150)),
         (snap) => {
           callbacks.onNotas(
             snap.docs.map((d) => {
@@ -591,11 +632,11 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
     );
   }
 
-  // Comprovantes: apenas Coordenação/Financeiro e Vistoriador AMETA
-  if (canReadComprovantes) {
+  // Comprovantes: Admin/Financeiro veem lista geral limitada; Vistoriador AMETA vê apenas os próprios
+  if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'comprovantes'), orderBy('criadoEm', 'desc'), limit(300)),
+        query(collection(db, 'comprovantes'), orderBy('criadoEm', 'desc'), limit(200)),
         (snap) => {
           callbacks.onComprovantes(
             snap.docs.map((d) => {
@@ -611,13 +652,65 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         fail('comprovantes')
       )
     );
+  } else if (isAmeta) {
+    let byPrestador: ComprovanteServico[] = [];
+    let byAuthor: ComprovanteServico[] = [];
+    const emitMergedComp = () => {
+      const byId = new Map<string, ComprovanteServico>();
+      for (const item of [...byPrestador, ...byAuthor]) {
+        byId.set(item.id, item);
+      }
+      const merged = Array.from(byId.values()).sort((a, b) =>
+        b.criadoEm.localeCompare(a.criadoEm)
+      );
+      callbacks.onComprovantes(merged);
+    };
+
+    const mapComp = (d: { id: string; data: () => Record<string, unknown> }): ComprovanteServico => {
+      const data = d.data();
+      return {
+        ...(data as Omit<ComprovanteServico, 'id' | 'criadoEm'>),
+        id: d.id,
+        criadoEm: toIsoString(data.criadoEm),
+      };
+    };
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'comprovantes'),
+          where('prestadorId', '==', callbacks.uid),
+          limit(150)
+        ),
+        (snap) => {
+          byPrestador = snap.docs.map((d) => mapComp(d));
+          emitMergedComp();
+        },
+        fail('comprovantes')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(
+          collection(db, 'comprovantes'),
+          where('criadoPorUid', '==', callbacks.uid),
+          limit(150)
+        ),
+        (snap) => {
+          byAuthor = snap.docs.map((d) => mapComp(d));
+          emitMergedComp();
+        },
+        fail('comprovantes')
+      )
+    );
   }
 
   // Usuários: somente Administrador / Financeiro podem listar
   if (isAdmin) {
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'usuarios'), limit(200)),
+        query(collection(db, 'usuarios'), limit(150)),
         (snap) => {
           callbacks.onUsers(
             snap.docs
@@ -655,7 +748,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
     }
     const merged = Array.from(byId.values())
       .sort((a, b) => b.criadoEm.localeCompare(a.criadoEm))
-      .slice(0, 50);
+      .slice(0, 40);
     callbacks.onNotifications(merged);
   };
 
@@ -685,7 +778,11 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'notificacoes'), where('recipientUid', '==', callbacks.uid)),
+      query(
+        collection(db, 'notificacoes'),
+        where('recipientUid', '==', callbacks.uid),
+        limit(30)
+      ),
       (snap) => {
         directNotifs = snap.docs.map((d) => mapNotifDoc(d));
         emitMergedNotifications();
@@ -696,7 +793,11 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
 
   unsubs.push(
     onSnapshot(
-      query(collection(db, 'notificacoes'), where('recipientRoles', 'array-contains', callbacks.role)),
+      query(
+        collection(db, 'notificacoes'),
+        where('recipientRoles', 'array-contains', callbacks.role),
+        limit(30)
+      ),
       (snap) => {
         roleNotifs = snap.docs.map((d) => mapNotifDoc(d));
         emitMergedNotifications();

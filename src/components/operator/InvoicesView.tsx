@@ -64,7 +64,7 @@ export const InvoicesView: React.FC = () => {
           setXmlFileName(f.name);
           setXmlData(prepared.dataUrl);
         } else {
-          const prepared = await prepareUploadFile(f, 1300, 0.76);
+          const prepared = await prepareUploadFile(f, 960, 0.65);
           setFileName(prepared.file.name || f.name);
           setFileData(prepared.dataUrl);
         }
