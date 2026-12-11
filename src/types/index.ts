@@ -143,6 +143,7 @@ export interface ExpenseItem {
   description: string;
   receiptUrl?: string;
   receiptData?: string;
+  criadoEm?: string;
   approved?: boolean;
   reviewComment?: string;
   reviewedByUid?: string;

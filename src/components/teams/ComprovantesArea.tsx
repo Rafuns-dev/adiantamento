@@ -4,7 +4,7 @@ import { AdvanceRequest, ComprovanteServico, ExpenseCategory, NotaFiscalEquipe }
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
 import { compressImageFileOnly, downloadFile, isImageFile, isPdfFile } from '../../utils/fileHelpers';
-import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR, formatDateTimeBR, getLocalDateString } from '../../utils/dateHelpers';
 import {
   formatBalanceBreakdown,
   formatBRL,
@@ -38,6 +38,7 @@ interface StagedComprovanteItem {
   descricao: string;
   file: File;
   previewUrl?: string;
+  criadoEm: string;
 }
 
 export const ComprovantesArea: React.FC = () => {
@@ -303,6 +304,7 @@ export const ComprovantesArea: React.FC = () => {
           : descricao.trim(),
       file: item.file,
       previewUrl: item.previewUrl,
+      criadoEm: new Date().toISOString(),
     }));
   };
 
@@ -312,7 +314,9 @@ export const ComprovantesArea: React.FC = () => {
     const newItems = buildItemsFromCurrentForm();
     if (!newItems) return;
 
-    setStagedItems((prev) => [...prev, ...newItems]);
+    setStagedItems((prev) =>
+      [...prev, ...newItems].sort((a, b) => compareDatesAsc(a.data, b.data, a.localId, b.localId))
+    );
     setValorInput('');
     setDescricao('');
     setSelectedFiles([]);
@@ -400,6 +404,7 @@ export const ComprovantesArea: React.FC = () => {
         itemsToSend = [...itemsToSend, ...currentFormItems];
       }
     }
+    itemsToSend.sort((a, b) => compareDatesAsc(a.data, b.data, a.localId, b.localId));
     await sendItemsToServer(itemsToSend);
   };
 
@@ -485,10 +490,14 @@ export const ComprovantesArea: React.FC = () => {
   };
 
   const requestComprovantes = selectedRequest
-    ? comprovantes.filter((c) => c.requestId === selectedRequest.id)
+    ? comprovantes
+        .filter((c) => c.requestId === selectedRequest.id)
+        .sort((a, b) => compareDatesAsc(a.data, b.data, a.criadoEm || a.id, b.criadoEm || b.id))
     : [];
   const notaComprovantes = selectedNota
-    ? comprovantes.filter((c) => c.notaId === selectedNota.id)
+    ? comprovantes
+        .filter((c) => c.notaId === selectedNota.id)
+        .sort((a, b) => compareDatesAsc(a.data, b.data, a.criadoEm || a.id, b.criadoEm || b.id))
     : [];
   const activeComprovantes = selectedRequest ? requestComprovantes : notaComprovantes;
 
@@ -1313,7 +1322,14 @@ export const ComprovantesArea: React.FC = () => {
                                     </span>
                                   </td>
                                   <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {formatDateBR(item.data)}
+                                    <span className="font-semibold block" title="Data do Comprovante">
+                                      Doc: {formatDateBR(item.data)}
+                                    </span>
+                                    {item.criadoEm && (
+                                      <span className="text-[10px] text-amber-700 block" title="Data de postagem no sistema">
+                                        Postado: {formatDateTimeBR(item.criadoEm)}
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-3 px-4 text-slate-700">
                                     <span className="block">{item.descricao}</span>
@@ -1383,7 +1399,14 @@ export const ComprovantesArea: React.FC = () => {
                                       )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                      {formatDateBR(comp.data)}
+                                      <span className="font-semibold block" title="Data do Comprovante">
+                                        Doc: {formatDateBR(comp.data)}
+                                      </span>
+                                      {comp.criadoEm && (
+                                        <span className="text-[10px] text-slate-400 block" title="Data de postagem no sistema">
+                                          Postado: {formatDateTimeBR(comp.criadoEm)}
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-700">
                                       <span className="block">{comp.descricao}</span>
@@ -2078,7 +2101,14 @@ export const ComprovantesArea: React.FC = () => {
                                     </span>
                                   </td>
                                   <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                    {formatDateBR(item.data)}
+                                    <span className="font-semibold block" title="Data do Comprovante">
+                                      Doc: {formatDateBR(item.data)}
+                                    </span>
+                                    {item.criadoEm && (
+                                      <span className="text-[10px] text-amber-700 block" title="Data de postagem no sistema">
+                                        Postado: {formatDateTimeBR(item.criadoEm)}
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="py-3 px-4 text-slate-700">
                                     <span className="block">{item.descricao}</span>
@@ -2148,7 +2178,14 @@ export const ComprovantesArea: React.FC = () => {
                                       )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                      {formatDateBR(comp.data)}
+                                      <span className="font-semibold block" title="Data do Comprovante">
+                                        Doc: {formatDateBR(comp.data)}
+                                      </span>
+                                      {comp.criadoEm && (
+                                        <span className="text-[10px] text-slate-400 block" title="Data de postagem no sistema">
+                                          Postado: {formatDateTimeBR(comp.criadoEm)}
+                                        </span>
+                                      )}
                                     </td>
                                     <td className="py-3 px-4 text-slate-700">
                                       <span className="block">{comp.descricao}</span>

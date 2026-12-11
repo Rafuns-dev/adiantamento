@@ -5,7 +5,7 @@ import { Receipt, Plus, Trash2, Calculator, CheckCircle2, Eye, X, Lock, AlertCir
 import { AdvanceRequest, ExpenseCategory, ExpenseItem } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { prepareUploadFile } from '../../utils/fileHelpers';
-import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR, formatDateTimeBR, getLocalDateString } from '../../utils/dateHelpers';
 
 export const AccountabilityView: React.FC = () => {
   const { requests, currentUser, submitAccountability } = useApp();
@@ -70,6 +70,7 @@ export const AccountabilityView: React.FC = () => {
       description,
       receiptUrl: receiptUrl || 'comprovante.pdf',
       receiptData,
+      criadoEm: new Date().toISOString(),
     };
     setExpenses((prev) => [...prev, newItem]);
     setAmount('');
@@ -84,9 +85,9 @@ export const AccountabilityView: React.FC = () => {
   };
 
   const isAlreadySent = selectedReq ? isRequestAlreadySent(selectedReq) : false;
-  const activeExpenses = isAlreadySent
-    ? selectedReq?.accountability?.expenses || []
-    : expenses;
+  const activeExpenses = [
+    ...(isAlreadySent ? selectedReq?.accountability?.expenses || [] : expenses),
+  ].sort((a, b) => compareDatesAsc(a.date, b.date, a.id, b.id));
 
   const totalExpenses = activeExpenses
     .filter((item) => item.approved !== false)
@@ -102,7 +103,7 @@ export const AccountabilityView: React.FC = () => {
     if (!selectedReq || expenses.length === 0 || isAlreadySent || submitting) return;
     setErrorMsg('');
     setSubmitting(true);
-    const ok = await submitAccountability(selectedReq.id, expenses);
+    const ok = await submitAccountability(selectedReq.id, activeExpenses);
     setSubmitting(false);
     if (!ok) {
       setErrorMsg('Não foi possível salvar os comprovantes no Firebase. Tente reduzir o tamanho ou quantidade de anexos.');
@@ -426,7 +427,14 @@ export const AccountabilityView: React.FC = () => {
                                 )}
                               </td>
                               <td className="py-3 px-4 text-slate-600 tabular-nums">
-                                {formatDateBR(exp.date)}
+                                <span className="font-semibold block" title="Data do Comprovante">
+                                  Doc: {formatDateBR(exp.date)}
+                                </span>
+                                {exp.criadoEm && (
+                                  <span className="text-[10px] text-slate-400 block" title="Data de postagem no sistema">
+                                    Postado: {formatDateTimeBR(exp.criadoEm)}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3 px-4 text-slate-700">
                                 <span className="block">{exp.description}</span>

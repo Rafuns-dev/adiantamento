@@ -8,6 +8,7 @@
  */
 
 const ISO_DATE_ONLY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const BR_DATE_ONLY_RE = /^(\d{2})\/(\d{2})\/(\d{4})$/;
 
 /** Retorna a data local atual (ou de um Date informado) no formato "YYYY-MM-DD". */
 export function getLocalDateString(date: Date = new Date()): string {
@@ -17,7 +18,7 @@ export function getLocalDateString(date: Date = new Date()): string {
   return `${year}-${month}-${day}`;
 }
 
-/** Converte "YYYY-MM-DD" em Date local às 00:00 (sem deslocamento UTC). */
+/** Converte "YYYY-MM-DD" ou "DD/MM/AAAA" em Date local às 00:00 (sem deslocamento UTC). */
 export function parseLocalDate(value?: string | null): Date | null {
   if (!value) return null;
   const trimmed = value.trim();
@@ -29,8 +30,35 @@ export function parseLocalDate(value?: string | null): Date | null {
     const dt = new Date(year, month, day);
     return Number.isNaN(dt.getTime()) ? null : dt;
   }
+  const brMatch = BR_DATE_ONLY_RE.exec(trimmed);
+  if (brMatch) {
+    const day = Number(brMatch[1]);
+    const month = Number(brMatch[2]) - 1;
+    const year = Number(brMatch[3]);
+    const dt = new Date(year, month, day);
+    return Number.isNaN(dt.getTime()) ? null : dt;
+  }
   const dt = new Date(trimmed);
   return Number.isNaN(dt.getTime()) ? null : dt;
+}
+
+/**
+ * Compara duas datas em ordem cronológica crescente (dia 1, 2, 3, 4...).
+ * Datas vazias ou inválidas ficam no final da lista.
+ * Em caso de mesma data, usa tieA/tieB (ex: criadoEm ou id) para desempate estável.
+ */
+export function compareDatesAsc(
+  dateA?: string | null,
+  dateB?: string | null,
+  tieA?: string | null,
+  tieB?: string | null
+): number {
+  const timeA = parseLocalDate(dateA)?.getTime() ?? Number.POSITIVE_INFINITY;
+  const timeB = parseLocalDate(dateB)?.getTime() ?? Number.POSITIVE_INFINITY;
+  if (timeA !== timeB) {
+    return timeA - timeB;
+  }
+  return (tieA || '').localeCompare(tieB || '');
 }
 
 /** Formata data ("YYYY-MM-DD" ou ISO completo) em "DD/MM/AAAA" preservando o dia exato. */

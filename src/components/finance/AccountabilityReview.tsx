@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { AdvanceRequest, ExpenseItem } from '../../types';
 import { formatBRL } from '../../utils/ametaBalance';
-import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
 
 export const AccountabilityReview: React.FC = () => {
   const {
@@ -164,7 +164,9 @@ export const AccountabilityReview: React.FC = () => {
     showToast('Comprovante reprovado e colaborador notificado.');
   };
 
-  const activeExpenses = activeReq?.accountability?.expenses || [];
+  const activeExpenses = [...(activeReq?.accountability?.expenses || [])].sort((a, b) =>
+    compareDatesAsc(a.date, b.date, a.id, b.id)
+  );
   const approvedCount = activeExpenses.filter((e) => e.approved === true).length;
   const rejectedCount = activeExpenses.filter((e) => e.approved === false).length;
   const pendingCount = activeExpenses.filter((e) => e.approved === undefined).length;

@@ -33,7 +33,7 @@ import {
   isAmetaRequest,
   round2,
 } from '../../utils/ametaBalance';
-import { formatDateBR, parseLocalDate } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR, formatDateTimeBR, parseLocalDate } from '../../utils/dateHelpers';
 
 function calcDays(startDate: string, endDate: string): number | null {
   const start = parseLocalDate(startDate);
@@ -842,7 +842,9 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
 
               {/* Lista e Conferência de Comprovantes Anexados (AMETA / solicitações com comprovantes) */}
               {(() => {
-                const reqComps = comprovantes.filter((c) => c.requestId === detailReq.id);
+                const reqComps = comprovantes
+                  .filter((c) => c.requestId === detailReq.id)
+                  .sort((a, b) => compareDatesAsc(a.data, b.data, a.criadoEm || a.id, b.criadoEm || b.id));
                 if (reqComps.length === 0) return null;
                 const approvedCnt = reqComps.filter((c) => c.reviewStatus === 'aprovado').length;
                 const rejectedCnt = reqComps.filter((c) => c.reviewStatus === 'reprovado').length;
@@ -1024,7 +1026,9 @@ export const ReceivedRequests: React.FC<ReceivedRequestsProps> = ({ currentTab, 
 
               {/* Lista e Conferência de Despesas da Prestação de Contas (Vistoriador Externo / solicitações existentes) */}
               {detailReq.accountability && detailReq.accountability.expenses.length > 0 && (() => {
-                const exps = detailReq.accountability.expenses;
+                const exps = [...detailReq.accountability.expenses].sort((a, b) =>
+                  compareDatesAsc(a.date, b.date, a.id, b.id)
+                );
                 const approvedCnt = exps.filter((e) => e.approved === true).length;
                 const rejectedCnt = exps.filter((e) => e.approved === false).length;
                 const pendingCnt = exps.filter((e) => e.approved === undefined).length;

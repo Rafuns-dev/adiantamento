@@ -5,7 +5,7 @@ import { DocumentViewerModal } from '../DocumentViewerModal';
 import { TimelineModal } from '../TimelineModal';
 import { RollbackModal } from '../RollbackModal';
 import { prepareUploadFile } from '../../utils/fileHelpers';
-import { formatDateBR, getLocalDateString } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR, formatDateTimeBR, getLocalDateString } from '../../utils/dateHelpers';
 import {
   ArrowRightLeft,
   PlusCircle,
@@ -66,6 +66,7 @@ export const ReimbursementsView: React.FC = () => {
       arquivoPath: string;
       arquivoNome?: string;
       arquivoData?: string;
+      criadoEm?: string;
     }>
   >([]);
 
@@ -168,8 +169,11 @@ export const ReimbursementsView: React.FC = () => {
       arquivoPath: itemFileName || 'comprovante.pdf',
       arquivoNome: itemFileName || 'comprovante.pdf',
       arquivoData: itemFileData,
+      criadoEm: new Date().toISOString(),
     };
-    const newItems = [...items, newItem];
+    const newItems = [...items, newItem].sort((a, b) =>
+      compareDatesAsc(a.data, b.data, a.id, b.id)
+    );
     setItems(newItems);
 
     // Auto sum amount
@@ -551,8 +555,11 @@ export const ReimbursementsView: React.FC = () => {
                         className="bg-white p-3 rounded-xl border border-purple-200 flex items-center justify-between text-xs shadow-2xs"
                       >
                         <div className="min-w-0 pr-2">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <span className="font-extrabold text-slate-900">{it.categoria}</span>
+                            <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                              Doc: {formatDateBR(it.data)} {it.criadoEm && `• Postado: ${formatDateTimeBR(it.criadoEm)}`}
+                            </span>
                             <span className="text-purple-700 font-black">R$ {it.valor.toFixed(2)}</span>
                           </div>
                           <p className="text-[11px] text-slate-500 truncate mt-0.5">{it.arquivoNome}</p>

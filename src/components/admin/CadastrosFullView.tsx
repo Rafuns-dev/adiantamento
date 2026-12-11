@@ -3,7 +3,7 @@ import { useApp } from '../../context/AppContext';
 import { CadastroPrestador, ComprovanteServico, NotaFiscalEquipe } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { downloadFile } from '../../utils/fileHelpers';
-import { formatDateBR } from '../../utils/dateHelpers';
+import { compareDatesAsc, formatDateBR } from '../../utils/dateHelpers';
 import {
   ClipboardList,
   Search,
@@ -205,7 +205,9 @@ export const CadastrosFullView: React.FC<CadastrosFullViewProps> = ({ onOpenPubl
     ? notasEquipe.filter((n) => n.prestadorId === selectedCadastro.id)
     : [];
   const cadComps = selectedCadastro
-    ? comprovantes.filter((c) => c.prestadorId === selectedCadastro.id)
+    ? comprovantes
+        .filter((c) => c.prestadorId === selectedCadastro.id)
+        .sort((a, b) => compareDatesAsc(a.data, b.data, a.criadoEm || a.id, b.criadoEm || b.id))
     : [];
 
   return (
