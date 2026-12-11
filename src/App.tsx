@@ -1,37 +1,87 @@
-import React, { useState, useEffect } from 'react';
+import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
 import { ChangePasswordModal } from './components/ChangePasswordModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { PublicRegistrationForm } from './components/PublicRegistrationForm';
+import { OfflineIndicator } from './components/OfflineIndicator';
+
+const PublicRegistrationForm = lazy(() =>
+  import('./components/PublicRegistrationForm').then((m) => ({ default: m.PublicRegistrationForm }))
+);
 
 // Operator views
-import { OperatorDashboard } from './components/operator/OperatorDashboard';
-import { NewRequestModal } from './components/operator/NewRequestModal';
-import { MyRequests } from './components/operator/MyRequests';
-import { InvoicesView } from './components/operator/InvoicesView';
-import { PaymentsView } from './components/operator/PaymentsView';
-import { AccountabilityView } from './components/operator/AccountabilityView';
-import { OperatorHistory } from './components/operator/OperatorHistory';
+const OperatorDashboard = lazy(() =>
+  import('./components/operator/OperatorDashboard').then((m) => ({ default: m.OperatorDashboard }))
+);
+const NewRequestModal = lazy(() =>
+  import('./components/operator/NewRequestModal').then((m) => ({ default: m.NewRequestModal }))
+);
+const MyRequests = lazy(() =>
+  import('./components/operator/MyRequests').then((m) => ({ default: m.MyRequests }))
+);
+const InvoicesView = lazy(() =>
+  import('./components/operator/InvoicesView').then((m) => ({ default: m.InvoicesView }))
+);
+const PaymentsView = lazy(() =>
+  import('./components/operator/PaymentsView').then((m) => ({ default: m.PaymentsView }))
+);
+const AccountabilityView = lazy(() =>
+  import('./components/operator/AccountabilityView').then((m) => ({ default: m.AccountabilityView }))
+);
+const OperatorHistory = lazy(() =>
+  import('./components/operator/OperatorHistory').then((m) => ({ default: m.OperatorHistory }))
+);
 
 // Finance / Admin views
-import { FinanceDashboard } from './components/finance/FinanceDashboard';
-import { ReceivedRequests } from './components/finance/ReceivedRequests';
-import { InvoiceReview } from './components/finance/InvoiceReview';
-import { PaymentsManagement } from './components/finance/PaymentsManagement';
-import { AccountabilityReview } from './components/finance/AccountabilityReview';
-import { ReportsView } from './components/finance/ReportsView';
-import { UsersManagement } from './components/finance/UsersManagement';
-import { AuditLogView } from './components/finance/AuditLogView';
+const FinanceDashboard = lazy(() =>
+  import('./components/finance/FinanceDashboard').then((m) => ({ default: m.FinanceDashboard }))
+);
+const ReceivedRequests = lazy(() =>
+  import('./components/finance/ReceivedRequests').then((m) => ({ default: m.ReceivedRequests }))
+);
+const InvoiceReview = lazy(() =>
+  import('./components/finance/InvoiceReview').then((m) => ({ default: m.InvoiceReview }))
+);
+const PaymentsManagement = lazy(() =>
+  import('./components/finance/PaymentsManagement').then((m) => ({ default: m.PaymentsManagement }))
+);
+const AccountabilityReview = lazy(() =>
+  import('./components/finance/AccountabilityReview').then((m) => ({ default: m.AccountabilityReview }))
+);
+const ReportsView = lazy(() =>
+  import('./components/finance/ReportsView').then((m) => ({ default: m.ReportsView }))
+);
+const UsersManagement = lazy(() =>
+  import('./components/finance/UsersManagement').then((m) => ({ default: m.UsersManagement }))
+);
+const AuditLogView = lazy(() =>
+  import('./components/finance/AuditLogView').then((m) => ({ default: m.AuditLogView }))
+);
 
 // Team-specific views
-import { NotaTeamDashboard } from './components/teams/NotaTeamDashboard';
-import { NotaFiscaisArea } from './components/teams/NotaFiscaisArea';
-import { AmetaTeamDashboard } from './components/teams/AmetaTeamDashboard';
-import { ComprovantesArea } from './components/teams/ComprovantesArea';
-import { ReimbursementsView } from './components/reimbursements/ReimbursementsView';
+const NotaTeamDashboard = lazy(() =>
+  import('./components/teams/NotaTeamDashboard').then((m) => ({ default: m.NotaTeamDashboard }))
+);
+const NotaFiscaisArea = lazy(() =>
+  import('./components/teams/NotaFiscaisArea').then((m) => ({ default: m.NotaFiscaisArea }))
+);
+const AmetaTeamDashboard = lazy(() =>
+  import('./components/teams/AmetaTeamDashboard').then((m) => ({ default: m.AmetaTeamDashboard }))
+);
+const ComprovantesArea = lazy(() =>
+  import('./components/teams/ComprovantesArea').then((m) => ({ default: m.ComprovantesArea }))
+);
+const ReimbursementsView = lazy(() =>
+  import('./components/reimbursements/ReimbursementsView').then((m) => ({ default: m.ReimbursementsView }))
+);
+
+const TabFallback = () => (
+  <div className="flex items-center justify-center py-16 text-xs font-semibold text-slate-500">
+    Carregando módulo...
+  </div>
+);
 
 function isPublicCadastroUrl(): boolean {
   if (typeof window === 'undefined') return false;
@@ -64,7 +114,11 @@ function MainContent() {
   }, [currentUser?.id, currentUser?.role]);
 
   if (showPublicForm) {
-    return <PublicRegistrationForm onBackToLogin={() => setShowPublicForm(false)} />;
+    return (
+      <Suspense fallback={<TabFallback />}>
+        <PublicRegistrationForm onBackToLogin={() => setShowPublicForm(false)} />
+      </Suspense>
+    );
   }
 
   if (!authReady) {
@@ -209,9 +263,10 @@ function MainContent() {
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
         />
         <main className="flex-1 overflow-y-auto p-3 sm:p-6 lg:p-8 custom-scrollbar">
-          {renderContent()}
+          <Suspense fallback={<TabFallback />}>{renderContent()}</Suspense>
         </main>
       </div>
+      <OfflineIndicator />
     </div>
   );
 }

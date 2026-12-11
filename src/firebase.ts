@@ -3,7 +3,8 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
+  memoryLocalCache,
+  memoryLruGarbageCollector,
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
@@ -14,8 +15,8 @@ const app = initializeApp(firebaseConfig);
 
 /**
  * `ignoreUndefinedProperties` evita o erro "Unsupported field value: undefined" do Firestore.
- * `persistentLocalCache` com limite enxuto (4 MB) preserva leitura offline/cache entre
- * recarregamentos sem sobrecarregar a memória RAM de celulares Android.
+ * `memoryLocalCache` com limite de 2 MB evita abrir IndexedDB pesado com anexos base64 em
+ * celulares de pouca memória (o shell offline fica no Service Worker do PWA).
  */
 function createDb() {
   try {
@@ -23,8 +24,10 @@ function createDb() {
       app,
       {
         ignoreUndefinedProperties: true,
-        localCache: persistentLocalCache({
-          cacheSizeBytes: 4 * 1024 * 1024,
+        localCache: memoryLocalCache({
+          garbageCollector: memoryLruGarbageCollector({
+            cacheSizeBytes: 2 * 1024 * 1024,
+          }),
         }),
       },
       firebaseConfig.firestoreDatabaseId

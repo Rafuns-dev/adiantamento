@@ -548,7 +548,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'solicitacoes'),
           where('operatorId', '==', callbacks.uid),
-          limit(35)
+          limit(20)
         ),
         (snap) => {
           const items = snap.docs
@@ -681,7 +681,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('prestadorId', '==', callbacks.uid),
-          limit(35)
+          limit(20)
         ),
         (snap) => {
           byPrestador = snap.docs.map((d) => mapComp(d));
@@ -696,7 +696,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('criadoPorUid', '==', callbacks.uid),
-          limit(35)
+          limit(20)
         ),
         (snap) => {
           byAuthor = snap.docs.map((d) => mapComp(d));

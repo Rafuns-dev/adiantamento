@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Bell, LogOut, Shield, UserCheck, FileSpreadsheet, Camera, Menu } from 'lucide-react';
 import { ROLE_META } from '../utils/roleConfig';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface HeaderProps {
   currentTab: string;
@@ -54,8 +55,9 @@ export const Header: React.FC<HeaderProps> = ({ onOpenMobileMenu }) => {
         </div>
       </div>
 
-      {/* Right: Notifications, Profile & Logout */}
+      {/* Right: Install PWA, Notifications, Profile & Logout */}
       <div className="flex items-center gap-2 sm:gap-4 shrink-0">
+        <PWAInstallButton variant="header" />
         <div className="relative">
           <button
             onClick={() => setShowNotifications(!showNotifications)}

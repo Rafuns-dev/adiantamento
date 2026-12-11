@@ -250,14 +250,15 @@ export const ComprovantesArea: React.FC = () => {
           return;
         }
 
+        const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
         const processedFile = isImg
-          ? await compressImageFileOnly(rawFile, 720, 0.55)
+          ? await compressImageFileOnly(rawFile, isMobile ? 640 : 720, isMobile ? 0.5 : 0.55)
           : rawFile;
         const objectPreviewUrl = URL.createObjectURL(processedFile);
         validItems.push({ file: processedFile, previewUrl: objectPreviewUrl });
 
         if (files.length > 1 && i < files.length - 1) {
-          await new Promise((resolve) => setTimeout(resolve, 70));
+          await new Promise((resolve) => setTimeout(resolve, 90));
         }
       }
 
@@ -1149,6 +1150,7 @@ export const ComprovantesArea: React.FC = () => {
                                   <img
                                     src={item.previewUrl}
                                     alt={item.file.name}
+                                    decoding="async"
                                     className="w-full h-16 object-cover rounded-lg mb-1"
                                   />
                                 ) : (
@@ -1898,6 +1900,7 @@ export const ComprovantesArea: React.FC = () => {
                                   <img
                                     src={item.previewUrl}
                                     alt={item.file.name}
+                                    decoding="async"
                                     className="w-full h-16 object-cover rounded-lg mb-1"
                                   />
                                 ) : (

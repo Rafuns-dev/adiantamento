@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { Lock, Mail, ArrowRight } from 'lucide-react';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export const LoginScreen: React.FC = () => {
   const { login, syncError, dismissSyncError } = useApp();
@@ -100,6 +101,8 @@ export const LoginScreen: React.FC = () => {
             <ArrowRight className="w-4 h-4" />
           </button>
         </form>
+
+        <PWAInstallButton variant="login" />
       </div>
     </div>
   );
