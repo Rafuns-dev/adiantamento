@@ -12,6 +12,7 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: [
+          'ameta-logo.png',
           'apple-touch-icon.png',
           'icon.svg',
           'pwa-192x192.png',
@@ -52,7 +53,7 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
-          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}', 'pwa-*.png', 'apple-touch-icon.png'],
+          globPatterns: ['**/*.{js,css,html,ico,svg,woff,woff2}', 'ameta-logo.png', 'pwa-*.png', 'apple-touch-icon.png'],
           globIgnores: ['**/assets/aistudio/**'],
           cleanupOutdatedCaches: true,
           clientsClaim: true,
