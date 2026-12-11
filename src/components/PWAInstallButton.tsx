@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Smartphone, X } from 'lucide-react';
+import { Download, Smartphone, X, ExternalLink } from 'lucide-react';
 import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface PWAInstallButtonProps {
@@ -14,14 +14,12 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
     return null;
   }
 
-  const canShow = isInstallable || isIOS || isAndroid;
-  if (!canShow) {
-    return null;
-  }
-
   const handleClick = async () => {
     if (isInstallable) {
-      await install();
+      const success = await install();
+      if (!success) {
+        setShowGuide(true);
+      }
       return;
     }
     setShowGuide(true);
@@ -56,7 +54,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
             <div className="flex items-center justify-between gap-2">
               <h3 className="text-base font-extrabold text-slate-900 flex items-center gap-2">
                 <Smartphone className="w-5 h-5 text-teal-600" />
-                <span>Instalar como Aplicativo</span>
+                <span>Como Instalar o Aplicativo</span>
               </h3>
               <button
                 type="button"
@@ -68,32 +66,54 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
             </div>
 
             {isIOS ? (
-              <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
-                <p>No iPhone ou iPad (Safari), adicione o sistema à tela inicial:</p>
-                <p>
-                  1. Toque no botão <strong>Compartilhar</strong> na barra do Safari.
-                </p>
-                <p>
-                  2. Role para baixo e toque em <strong>Adicionar à Tela de Início</strong>.
-                </p>
-                <p>
-                  3. Toque em <strong>Adicionar</strong> no canto superior direito.
-                </p>
+              <div className="text-xs text-slate-600 space-y-2.5 leading-relaxed">
+                <p>No <strong>iPhone ou iPad (Safari)</strong>, a Apple não permite instalação automática por botão. Siga estes 2 passos:</p>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5">
+                  <p>1. Toque no ícone <strong>Compartilhar</strong> <span className="inline-block px-1.5 py-0.5 bg-slate-200 rounded text-[10px] font-mono">⎋</span> na barra inferior do Safari.</p>
+                  <p>2. Role o menu para baixo e selecione <strong>Adicionar à Tela de Início</strong>.</p>
+                </div>
+              </div>
+            ) : isAndroid ? (
+              <div className="text-xs text-slate-600 space-y-2.5 leading-relaxed">
+                <p>No <strong>Android (Chrome)</strong>, instale com 1 toque ou pelo menu do navegador:</p>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5">
+                  {isInstallable && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setShowGuide(false);
+                        await install();
+                      }}
+                      className="w-full py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 mb-2"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Instalar Agora Automaticamente</span>
+                    </button>
+                  )}
+                  <p>• Ou toque no menu de 3 pontos <strong>(⋮)</strong> no canto superior direito do Chrome.</p>
+                  <p>• Selecione <strong>Instalar aplicativo</strong> ou <strong>Adicionar à tela inicial</strong>.</p>
+                </div>
               </div>
             ) : (
-              <div className="text-xs text-slate-600 space-y-2 leading-relaxed">
-                <p>
-                  Abrir como aplicativo separa o sistema das abas do navegador e reduz travamentos por falta de memória:
-                </p>
-                <p>
-                  1. Toque no menu <strong>(⋮)</strong> no canto superior direito do Chrome.
-                </p>
-                <p>
-                  2. Selecione <strong>Adicionar à tela inicial</strong> ou <strong>Instalar aplicativo</strong>.
-                </p>
-                <p>
-                  3. Depois abra sempre pelo ícone <strong>AMETA</strong> criado na tela do celular.
-                </p>
+              <div className="text-xs text-slate-600 space-y-2.5 leading-relaxed">
+                <p>No computador (Chrome, Edge ou Brave):</p>
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1.5">
+                  {isInstallable && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setShowGuide(false);
+                        await install();
+                      }}
+                      className="w-full py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-lg font-bold text-xs flex items-center justify-center gap-1.5 mb-2"
+                    >
+                      <Download className="w-4 h-4" />
+                      <span>Instalar no Computador Agora</span>
+                    </button>
+                  )}
+                  <p>• Clique no ícone de instalação <span className="inline-block px-1.5 py-0.5 bg-slate-200 rounded text-[10px] font-mono">⊕</span> na barra de endereços (à direita).</p>
+                  <p>• Ou clique no menu do navegador e selecione <strong>Instalar AMETA...</strong></p>
+                </div>
               </div>
             )}
 
@@ -102,7 +122,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
               onClick={() => setShowGuide(false)}
               className="w-full rounded-xl bg-slate-900 hover:bg-slate-800 py-2.5 text-xs font-bold text-white transition-colors"
             >
-              Entendi
+              Fechar
             </button>
           </div>
         </div>
