@@ -22,7 +22,7 @@ import {
   getDownloadURL,
   deleteObject,
 } from 'firebase/storage';
-import { db, storage, handleFirestoreError, OperationType } from '../firebase';
+import { db, storage, ensureFirestoreOnline, handleFirestoreError, OperationType } from '../firebase';
 import {
   CadastroPrestador,
   NotaFiscalEquipe,
@@ -39,6 +39,37 @@ import { getLocalDateString } from '../utils/dateHelpers';
  * Remove recursivamente propriedades `undefined` (o Firestore não aceita esse valor).
  * Objetos que não são "planos" (ex.: FieldValue de serverTimestamp, Date) são preservados.
  */
+function isTransientOfflineError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: string } | null)?.code ?? '';
+  return (
+    code === 'unavailable' ||
+    /client is offline|unavailable|failed to get document|network|deadline-exceeded/i.test(msg)
+  );
+}
+
+async function withOfflineRetry<T>(
+  op: () => Promise<T>,
+  delaysMs: number[] = [700, 1600]
+): Promise<T> {
+  let lastErr: unknown;
+  for (let attempt = 0; attempt <= delaysMs.length; attempt++) {
+    try {
+      if (attempt > 0) {
+        await ensureFirestoreOnline();
+        await new Promise((r) => setTimeout(r, delaysMs[attempt - 1]));
+      }
+      return await op();
+    } catch (err) {
+      lastErr = err;
+      if (!isTransientOfflineError(err) || attempt === delaysMs.length) {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
 export function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
     return value.filter((v) => v !== undefined).map((v) => stripUndefined(v)) as unknown as T;
@@ -230,7 +261,7 @@ export async function criarNotaFirestore(
     if (nota.arquivoNome) payload.arquivoNome = nota.arquivoNome.slice(0, 250);
     if (nota.arquivoData) payload.arquivoData = nota.arquivoData;
 
-    await setDoc(doc(db, 'notas', nota.id), payload);
+    await withOfflineRetry(() => setDoc(doc(db, 'notas', nota.id), payload), [800]);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -246,7 +277,7 @@ export async function atualizarNotaFirestore(
       ...updates,
       atualizadoEm: serverTimestamp(),
     });
-    await updateDoc(doc(db, 'notas', id), payload);
+    await withOfflineRetry(() => updateDoc(doc(db, 'notas', id), payload), [800]);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -288,7 +319,7 @@ export async function criarComprovanteFirestore(
     if (comp.arquivoNome) payload.arquivoNome = comp.arquivoNome.slice(0, 250);
     if (comp.arquivoData) payload.arquivoData = comp.arquivoData;
 
-    await setDoc(doc(db, 'comprovantes', comp.id), payload);
+    await withOfflineRetry(() => setDoc(doc(db, 'comprovantes', comp.id), payload), [800, 1600]);
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -353,7 +384,10 @@ export async function registrarAuditoriaFirestore(
 export async function fetchUserProfileFirestore(uid: string): Promise<User | null> {
   const path = `usuarios/${uid}`;
   try {
-    const snap = await getDoc(doc(db, 'usuarios', uid));
+    const snap = await withOfflineRetry(
+      () => getDoc(doc(db, 'usuarios', uid)),
+      [600, 1500, 2500]
+    );
     if (!snap.exists()) return null;
     const d = snap.data();
     return {
@@ -413,7 +447,7 @@ export async function upsertRequestFirestore(req: AdvanceRequest): Promise<void>
         'Os anexos ultrapassam o limite de 1 MB por documento no Firestore. Reduza a quantidade de fotos ou envie arquivos menores.'
       );
     }
-    await setDoc(doc(db, 'solicitacoes', req.id), payload);
+    await withOfflineRetry(() => setDoc(doc(db, 'solicitacoes', req.id), payload), [800]);
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -548,7 +582,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'solicitacoes'),
           where('operatorId', '==', callbacks.uid),
-          limit(20)
+          limit(80)
         ),
         (snap) => {
           const items = snap.docs
@@ -681,7 +715,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('prestadorId', '==', callbacks.uid),
-          limit(20)
+          limit(80)
         ),
         (snap) => {
           byPrestador = snap.docs.map((d) => mapComp(d));
@@ -696,7 +730,7 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         query(
           collection(db, 'comprovantes'),
           where('criadoPorUid', '==', callbacks.uid),
-          limit(20)
+          limit(80)
         ),
         (snap) => {
           byAuthor = snap.docs.map((d) => mapComp(d));

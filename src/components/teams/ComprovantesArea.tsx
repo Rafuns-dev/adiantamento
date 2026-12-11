@@ -339,6 +339,7 @@ export const ComprovantesArea: React.FC = () => {
     setUploading(true);
     setProgress(0);
     setErrorMsg('');
+    const sentLocalIds = new Set<string>();
     try {
       for (let i = 0; i < itemsToSend.length; i++) {
         const item = itemsToSend[i];
@@ -358,22 +359,32 @@ export const ComprovantesArea: React.FC = () => {
             setProgress(totalPct);
           }
         );
+        sentLocalIds.add(item.localId);
+        revokePreview(item.previewUrl);
       }
 
       if (selectedNota) {
         setSelectedNota((prev) => (prev ? { ...prev, status: 'Comprovada' } : null));
       }
-      itemsToSend.forEach((it) => revokePreview(it.previewUrl));
       selectedFiles.forEach((sf) => revokePreview(sf.previewUrl));
       setStagedItems([]);
       setSelectedFiles([]);
       setValorInput('');
       setDescricao('');
       showToast(
-        `${itemsToSend.length} comprovante(s) enviado(s) com sucesso!`
+        `${itemsToSend.length} comprovante(s) enviado(s) e salvo(s) no servidor!`
       );
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Erro ao enviar comprovante.');
+      if (sentLocalIds.size > 0) {
+        setStagedItems((prev) => prev.filter((it) => !sentLocalIds.has(it.localId)));
+      }
+      const prefix =
+        sentLocalIds.size > 0
+          ? `${sentLocalIds.size} comprovante(s) já foram salvos, mas o seguinte falhou: `
+          : '';
+      setErrorMsg(
+        prefix + (err instanceof Error ? err.message : 'Erro ao enviar comprovante.')
+      );
     } finally {
       setUploading(false);
     }
@@ -1166,6 +1177,15 @@ export const ComprovantesArea: React.FC = () => {
                           </div>
                         )}
 
+                        {stagedItems.length > 0 && (
+                          <div className="sm:col-span-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                            <span>
+                              Você tem {stagedItems.length} foto(s)/comprovante(s) na lista aguardando envio. Clique em <strong>Enviar Comprovantes</strong> abaixo para gravar no sistema.
+                            </span>
+                          </div>
+                        )}
+
                         <div className="sm:col-span-2 flex flex-wrap justify-end gap-2.5 pt-1">
                           <button
                             type="submit"
@@ -1913,6 +1933,15 @@ export const ComprovantesArea: React.FC = () => {
                                 </p>
                               </div>
                             ))}
+                          </div>
+                        )}
+
+                        {stagedItems.length > 0 && (
+                          <div className="sm:col-span-2 p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-semibold flex items-center gap-2">
+                            <AlertCircle className="w-4 h-4 shrink-0 text-amber-600" />
+                            <span>
+                              Você tem {stagedItems.length} foto(s)/comprovante(s) na lista aguardando envio. Clique em <strong>Enviar Comprovantes</strong> abaixo para gravar no sistema.
+                            </span>
                           </div>
                         )}
 

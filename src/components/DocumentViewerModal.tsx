@@ -264,7 +264,7 @@ export const DocumentViewerModal: React.FC<DocumentViewerModalProps> = ({
               <div className="flex items-center justify-between border-b border-slate-200 pb-4">
                 <div className="flex items-center gap-3">
                   <img
-                    src="/assets/aistudio/images_feb6fbd0.png"
+                    src="/ameta-logo.png"
                     alt="AMETA Serviços"
                     className="w-10 h-10 object-contain"
                   />

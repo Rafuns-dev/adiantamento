@@ -4,11 +4,11 @@ import { StatusBadge } from '../StatusBadge';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { FileCheck2, Upload, AlertCircle, CheckCircle2, FileText, Send, Eye } from 'lucide-react';
 import { AdvanceRequest } from '../../types';
-import { isXmlFile, prepareUploadFile } from '../../utils/fileHelpers';
+import { isImageFile, isXmlFile, prepareUploadFile } from '../../utils/fileHelpers';
 import { getLocalDateString } from '../../utils/dateHelpers';
 
 export const InvoicesView: React.FC = () => {
-  const { requests, currentUser, submitInvoice } = useApp();
+  const { requests, currentUser, submitInvoice, syncError } = useApp();
 
   if (!currentUser) return null;
 
@@ -60,6 +60,12 @@ export const InvoicesView: React.FC = () => {
     setProcessingFile(true);
     try {
       for (const f of files) {
+        if (!isImageFile(f) && f.size > 650 * 1024) {
+          setFormError(
+            `O arquivo "${f.name}" ultrapassa 650 KB. Envie um PDF/XML menor ou uma foto da Nota Fiscal (que é comprimida automaticamente).`
+          );
+          return;
+        }
         if (isXmlFile(f)) {
           const prepared = await prepareUploadFile(f);
           setXmlFileName(f.name);
@@ -89,6 +95,13 @@ export const InvoicesView: React.FC = () => {
       setFormError('Anexe a foto, PDF ou XML da Nota Fiscal antes de enviar.');
       return;
     }
+    const combinedAttachmentBytes = (fileData?.length || 0) + (xmlData?.length || 0);
+    if (combinedAttachmentBytes > 860_000) {
+      setFormError(
+        'Os anexos da Nota Fiscal (PDF + XML) ultrapassam o limite permitido (~650 KB). Envie um arquivo menor ou uma foto da NF.'
+      );
+      return;
+    }
     setFormError('');
     setSubmitting(true);
     const ok = await submitInvoice(activeRequest.id, {
@@ -105,7 +118,9 @@ export const InvoicesView: React.FC = () => {
     });
     setSubmitting(false);
     if (!ok) {
-      setFormError('Falha ao salvar a Nota Fiscal no servidor. Verifique a conexão e tente novamente.');
+      setFormError(
+        syncError || 'Falha ao salvar a Nota Fiscal no servidor. Verifique a conexão e tente novamente.'
+      );
       return;
     }
     setSuccessMsg(true);

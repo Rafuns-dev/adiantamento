@@ -238,7 +238,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             }`}
           >
             <img
-              src="/assets/aistudio/images_feb6fbd0.png"
+              src="/ameta-logo.png"
               alt="AMETA Serviços"
               className="w-9 h-9 sm:w-10 sm:h-10 object-contain rounded-xl bg-white p-1 shadow-md shrink-0"
             />

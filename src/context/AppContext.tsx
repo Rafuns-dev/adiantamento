@@ -278,6 +278,9 @@ function errorText(err: unknown): string {
     if (/permission|insufficient/i.test(message)) {
       return 'sem permissão (regras de segurança do Firebase negaram a operação)';
     }
+    if (/client is offline|unavailable|failed to get document/i.test(message)) {
+      return 'sem conexão com o servidor do Firebase no momento. Verifique sua internet ou tente novamente em instantes.';
+    }
     return message;
   }
   return String(err);
@@ -382,7 +385,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           new Promise<never>((_, reject) => {
             timeoutId = setTimeout(
               () => reject(new Error('Tempo limite excedido ao carregar seu perfil no Firebase.')),
-              12000
+              20000
             );
           }),
         ]).finally(() => {
@@ -615,6 +618,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    * Se algo falhar, o erro aparece no aviso vermelho do topo (syncError).
    */
   const persistRequest = async (updated: AdvanceRequest): Promise<boolean> => {
+    const previousSnapshot = requests;
     setRequests((prev) =>
       prev.some((r) => r.id === updated.id)
         ? prev.map((r) => (r.id === updated.id ? updated : r))
@@ -625,6 +629,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await upsertRequestFirestore(withFiles);
       return true;
     } catch (err) {
+      // Reverte o estado local para o colaborador nunca achar que enviou quando o Firebase recusou/estava offline
+      setRequests(previousSnapshot);
       reportError('A alteração NÃO foi salva no Firebase', err);
       return false;
     }

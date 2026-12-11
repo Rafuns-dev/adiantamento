@@ -272,7 +272,10 @@ export async function prepareUploadFile(
   quality = 0.55
 ): Promise<{ dataUrl: string; file: File }> {
   if (isImageFile(file)) {
-    return compressImageToDataUrl(file, maxDimension, quality);
+    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const effectiveMax = isMobile ? Math.min(maxDimension, 640) : maxDimension;
+    const effectiveQuality = isMobile ? Math.min(quality, 0.5) : quality;
+    return compressImageToDataUrl(file, effectiveMax, effectiveQuality);
   }
   const dataUrl = await readFileAsDataUrl(file);
   return { dataUrl, file };

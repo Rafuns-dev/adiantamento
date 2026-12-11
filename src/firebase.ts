@@ -5,6 +5,7 @@ import {
   initializeFirestore,
   memoryLocalCache,
   memoryLruGarbageCollector,
+  enableNetwork,
   doc,
   getDocFromServer,
 } from 'firebase/firestore';
@@ -15,8 +16,9 @@ const app = initializeApp(firebaseConfig);
 
 /**
  * `ignoreUndefinedProperties` evita o erro "Unsupported field value: undefined" do Firestore.
- * `memoryLocalCache` com limite de 2 MB evita abrir IndexedDB pesado com anexos base64 em
- * celulares de pouca memória (o shell offline fica no Service Worker do PWA).
+ * `experimentalAutoDetectLongPolling` garante reconexão em redes corporativas, proxies e 4G/5G
+ * onde o WebChannel padrão é bloqueado (causa do erro "client is offline").
+ * `memoryLocalCache` com limite de 4 MB evita sobrecarga de IndexedDB/RAM em celulares.
  */
 function createDb() {
   try {
@@ -24,9 +26,10 @@ function createDb() {
       app,
       {
         ignoreUndefinedProperties: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: memoryLocalCache({
           garbageCollector: memoryLruGarbageCollector({
-            cacheSizeBytes: 2 * 1024 * 1024,
+            cacheSizeBytes: 4 * 1024 * 1024,
           }),
         }),
       },
@@ -36,13 +39,24 @@ function createDb() {
     try {
       return initializeFirestore(
         app,
-        { ignoreUndefinedProperties: true },
+        {
+          ignoreUndefinedProperties: true,
+          experimentalAutoDetectLongPolling: true,
+        },
         firebaseConfig.firestoreDatabaseId
       );
     } catch {
       // Já inicializado (ex.: recarga a quente do Vite) — reaproveita a instância existente.
       return getFirestore(app, firebaseConfig.firestoreDatabaseId);
     }
+  }
+}
+
+export async function ensureFirestoreOnline(): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // ignore if already online
   }
 }
 

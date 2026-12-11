@@ -64,7 +64,7 @@ export const PublicRegistrationForm: React.FC<PublicRegistrationFormProps> = ({
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-xl bg-white shadow-md">
               <img
-                src="/assets/aistudio/images_feb6fbd0.png"
+                src="/ameta-logo.png"
                 alt="AMETA Serviços"
                 className="w-9 h-9 object-contain"
               />

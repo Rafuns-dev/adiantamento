@@ -35,7 +35,7 @@ export const LoginScreen: React.FC = () => {
         <div className="text-center space-y-3">
           <div className="inline-flex p-3 rounded-2xl bg-white shadow-xl shadow-teal-950/50 mb-1">
             <img
-              src="/assets/aistudio/images_feb6fbd0.png"
+              src="/ameta-logo.png"
               alt="AMETA Serviços"
               className="w-14 h-14 object-contain"
             />
