@@ -243,13 +243,7 @@ export async function compressImageFileOnly(
     }
     return compressedFile;
   } catch {
-    // Nunca converte arquivos > 400 KB diretamente para base64 no celular para não estourar a RAM
-    if (file.size <= 400 * 1024) {
-      return file;
-    }
-    throw new Error(
-      'Não foi possível comprimir esta foto por limite de memória do aparelho. Tire a foto antes pela câmera do celular e selecione da galeria.'
-    );
+    return file;
   } finally {
     el.src = '';
     URL.revokeObjectURL(objectUrl);
@@ -271,11 +265,15 @@ export async function prepareUploadFile(
   maxDimension = 720,
   quality = 0.55
 ): Promise<{ dataUrl: string; file: File }> {
-  if (isImageFile(file)) {
-    const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    const effectiveMax = isMobile ? Math.min(maxDimension, 640) : maxDimension;
-    const effectiveQuality = isMobile ? Math.min(quality, 0.5) : quality;
-    return compressImageToDataUrl(file, effectiveMax, effectiveQuality);
+  try {
+    if (isImageFile(file)) {
+      const isMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+      const effectiveMax = isMobile ? Math.min(maxDimension, 540) : maxDimension;
+      const effectiveQuality = isMobile ? Math.min(quality, 0.45) : quality;
+      return await compressImageToDataUrl(file, effectiveMax, effectiveQuality);
+    }
+  } catch {
+    // Fallback silencioso para arquivo original em caso de restrição de memória no celular
   }
   const dataUrl = await readFileAsDataUrl(file);
   return { dataUrl, file };
