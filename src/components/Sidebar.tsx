@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
   ArrowRightLeft,
   X,
+  Mail,
 } from 'lucide-react';
 import { ROLE_META } from '../utils/roleConfig';
 
@@ -46,7 +47,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
-  const { requests, notasEquipe, currentUser } = useApp();
+  const { requests, notasEquipe, mailLogs, currentUser } = useApp();
 
   if (!currentUser) return null;
 
@@ -201,6 +202,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ).length,
     },
     { id: 'fin-reports', label: 'Relatórios', icon: <BarChart3 className="w-5 h-5" /> },
+    { id: 'fin-emails', label: 'E-mails do Sistema (Blaze)', icon: <Mail className="w-5 h-5" />, badge: mailLogs.length },
     ...(role === 'admin' || role === 'financeiro'
       ? [{ id: 'fin-users', label: 'Usuários', icon: <Users className="w-5 h-5" /> }]
       : []),

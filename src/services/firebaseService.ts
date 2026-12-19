@@ -32,6 +32,7 @@ import {
   AdvanceRequest,
   AppNotification,
   UserRole,
+  MailLogEntry,
 } from '../types';
 import { getLocalDateString } from '../utils/dateHelpers';
 
@@ -522,6 +523,7 @@ export interface SubscribeCallbacks {
   onRequests: (items: AdvanceRequest[]) => void;
   onUsers: (items: User[]) => void;
   onNotifications: (items: AppNotification[]) => void;
+  onMailLogs: (items: MailLogEntry[]) => void;
   /** Chamado quando uma leitura em tempo real falha (ex.: regra de segurança negou o acesso). */
   onError: (collectionName: string, error: unknown) => void;
 }
@@ -622,6 +624,32 @@ export function subscribeTeamCollections(callbacks: SubscribeCallbacks): () => v
         fail('auditoria')
       )
     );
+  }
+
+  // Mail logs (Fila Blaze de E-mails) para Administrador / Financeiro
+  if (isAdmin) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'mail'), orderBy('criadoEm', 'desc'), limit(50)),
+        (snap) => {
+          callbacks.onMailLogs(
+            snap.docs.map((d) => {
+              const data = d.data();
+              return {
+                id: d.id,
+                to: data.to || [],
+                message: data.message || { subject: '', html: '' },
+                criadoEm: toIsoString(data.criadoEm),
+                delivery: data.delivery,
+              };
+            })
+          );
+        },
+        () => callbacks.onMailLogs([])
+      )
+    );
+  } else {
+    callbacks.onMailLogs([]);
   }
 
   // Cadastros e Notas Fiscais: apenas Coordenação/Financeiro e Vistoriador Externo (Notas)

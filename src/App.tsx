@@ -59,6 +59,9 @@ const UsersManagement = lazy(() =>
 const AuditLogView = lazy(() =>
   import('./components/finance/AuditLogView').then((m) => ({ default: m.AuditLogView }))
 );
+const EmailLogView = lazy(() =>
+  import('./components/finance/EmailLogView').then((m) => ({ default: m.EmailLogView }))
+);
 
 // Team-specific views
 const NotaTeamDashboard = lazy(() =>
@@ -218,6 +221,8 @@ function MainContent() {
         return <UsersManagement />;
       case 'fin-audit':
         return <AuditLogView />;
+      case 'fin-emails':
+        return <EmailLogView />;
 
       default:
         return activeRole === 'operador' ? (

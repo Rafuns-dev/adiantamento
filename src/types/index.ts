@@ -310,3 +310,18 @@ export interface AppNotification {
   criadoEm: string;
 }
 
+export interface MailLogEntry {
+  id: string;
+  to: string[];
+  message: {
+    subject: string;
+    html: string;
+  };
+  criadoEm: string;
+  delivery?: {
+    state: string;
+    info?: any;
+    error?: string;
+  };
+}
+

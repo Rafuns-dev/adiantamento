@@ -25,6 +25,7 @@ import {
   AuditoriaEntry,
   AppNotification,
   UserRole,
+  MailLogEntry,
 } from '../types';
 import { auth, googleProvider, getProvisioningAuth } from '../firebase';
 import {
@@ -72,6 +73,7 @@ interface AppContextType {
   notasEquipe: NotaFiscalEquipe[];
   comprovantes: ComprovanteServico[];
   auditoria: AuditoriaEntry[];
+  mailLogs: MailLogEntry[];
   currentUser: User | null;
   /** false enquanto o Firebase ainda está verificando se existe uma sessão ativa. */
   authReady: boolean;
@@ -83,6 +85,7 @@ interface AppContextType {
   logout: () => void;
   changePassword: (newPass: string) => Promise<void>;
   sendPasswordReset: (email: string) => Promise<void>;
+  testSendEmail: (toEmail: string) => Promise<boolean>;
   activeRole: 'operador' | 'financeiro';
 
   // Advance Request Actions
@@ -337,6 +340,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [notasEquipe, setNotasEquipe] = useState<NotaFiscalEquipe[]>([]);
   const [comprovantes, setComprovantes] = useState<ComprovanteServico[]>([]);
   const [auditoria, setAuditoria] = useState<AuditoriaEntry[]>([]);
+  const [mailLogs, setMailLogs] = useState<MailLogEntry[]>([]);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -346,6 +350,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentUser?.role === 'operador' ? 'operador' : 'financeiro';
 
   const dismissSyncError = () => setSyncError(null);
+
+  const getCoordinatorEmails = (): string[] => {
+    return Array.from(
+      new Set(
+        users
+          .filter(
+            (u) =>
+              u.role === 'admin' ||
+              u.role === 'financeiro' ||
+              u.role === 'vistoria_nota' ||
+              u.role === 'vistoria_ameta'
+          )
+          .map((u) => u.email)
+          .filter((email): email is string => Boolean(email && email.trim()))
+      )
+    );
+  };
+
+  const notifyCoordinatorsEmail = (subject: string, htmlContent: string) => {
+    const emails = getCoordinatorEmails();
+    if (emails.length > 0) {
+      void enviarEmailFirestore({
+        to: emails,
+        subject: `[AMETA] ${subject}`,
+        html: htmlContent,
+      });
+    }
+  };
+
+  const notifyOperatorEmail = (operatorId: string, subject: string, htmlContent: string) => {
+    const op = users.find((u) => u.id === operatorId);
+    if (op?.email) {
+      void enviarEmailFirestore({
+        to: op.email,
+        subject: `[AMETA] ${subject}`,
+        html: htmlContent,
+      });
+    }
+  };
 
   const reportError = (message: string, err: unknown) => {
     console.error(message, err);
@@ -434,6 +477,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           onRequests: (items) => setRequests(items.map(normalizeRequest)),
           onUsers: setUsers,
           onNotifications: setNotifications,
+          onMailLogs: setMailLogs,
           onError: (name, err) =>
             reportError(`Não foi possível ler "${name}" do Firebase`, err),
         });
@@ -476,6 +520,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const logout = () => {
     setNotifications([]);
     signOut(auth).catch((err) => console.error('Erro ao sair:', err));
+  };
+
+  const testSendEmail = async (toEmail: string): Promise<boolean> => {
+    try {
+      await enviarEmailFirestore({
+        to: toEmail.trim(),
+        subject: '[AMETA] E-mail de Teste do Sistema',
+        html: `<p>Olá,</p><p>Este é um teste de notificação por e-mail enviado pelo <strong>AMETA Sistema</strong>.</p><p>Se você recebeu esta mensagem, o enfileiramento na coleção <code>mail</code> do Firestore está funcionando perfeitamente!</p>`,
+      });
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const changePassword = async (newPass: string): Promise<void> => {
@@ -1006,6 +1063,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       `Solicitação ${newCode} (${reqType === 'reembolso' ? 'Reembolso' : 'Adiantamento'}) de ${currentUser.name} enviada para análise.`,
       { recipientRoles: ['admin', 'financeiro'] }
     );
+    notifyCoordinatorsEmail(
+      `Nova Solicitação ${newCode} (${reqType === 'reembolso' ? 'Reembolso' : 'Adiantamento'})`,
+      `<p>Olá equipe,</p><p>Uma nova solicitação <strong>${newCode}</strong> foi criada por <strong>${currentUser.name}</strong> para o destino <strong>${data.destination}</strong> (Valor: R$ ${(data.amountRequested ?? 0).toFixed(2)}).</p><p>Acesse o sistema para análise.</p>`
+    );
     return true;
   };
 
@@ -1148,6 +1209,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         'Baixa de Adiantamento',
         `Vistoriador ${currentUser.name} deu baixa no adiantamento ${req.code}. ${details.balanceType === 'excedente' ? 'Reembolso pendente de análise.' : 'Processo encerrado.'}`,
         { recipientRoles: ['admin', 'financeiro'] }
+      );
+      notifyOperatorEmail(
+        req.operatorId,
+        `Baixa Realizada / Contas Finalizadas - ${req.code}`,
+        `<p>Olá <strong>${req.operatorName}</strong>,</p><p>A prestação de contas da solicitação <strong>${req.code}</strong> foi concluída e a baixa realizada.</p><p><strong>Status do saldo:</strong> ${details.balanceType.replace(/_/g, ' ')} (${formatBRL(details.balanceAmount)})</p>`
       );
     }
     return ok;
@@ -1391,6 +1457,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       );
     }
 
+    notifyOperatorEmail(
+      req.operatorId,
+      `Solicitação Aprovada - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>Sua solicitação <strong>${req.code}</strong> (${req.destination}) foi aprovada pela gestão.</p>${comment ? `<p><strong>Obs:</strong> ${comment}</p>` : ''}`
+    );
+
     return true;
   };
 
@@ -1405,6 +1477,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification('Solicitação Rejeitada', `Sua solicitação ${req.code} foi rejeitada.`, {
       recipientUid: req.operatorId,
     });
+    notifyOperatorEmail(
+      req.operatorId,
+      `Solicitação Rejeitada - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>Sua solicitação <strong>${req.code}</strong> foi rejeitada.</p><p><strong>Motivo:</strong> ${reason}</p>`
+    );
     return true;
   };
 
@@ -1422,6 +1499,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     addNotification('Ajustes Solicitados', `Sua solicitação ${req.code} precisa de ajustes.`, {
       recipientUid: req.operatorId,
     });
+    notifyOperatorEmail(
+      req.operatorId,
+      `Ajustes Solicitados - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>Sua solicitação <strong>${req.code}</strong> foi devolvida para ajustes.</p><p><strong>Motivo:</strong> ${reason}</p>`
+    );
     return true;
   };
 
@@ -1441,6 +1523,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'NF Autorizada',
       `Emissão de Nota Fiscal autorizada para sua solicitação ${req.code}.`,
       { recipientUid: req.operatorId }
+    );
+    notifyOperatorEmail(
+      req.operatorId,
+      `Emissão de Nota Fiscal Autorizada - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>A emissão de Nota Fiscal para sua solicitação <strong>${req.code}</strong> foi autorizada.</p>${observation ? `<p><strong>Obs:</strong> ${observation}</p>` : ''}`
     );
     return true;
   };
@@ -1465,6 +1552,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'NF Enviada',
       `Nota Fiscal da solicitação ${req.code} (${req.operatorName}) enviada para conferência.`,
       { recipientRoles: ['admin', 'financeiro'] }
+    );
+    notifyCoordinatorsEmail(
+      `Nota Fiscal Enviada - ${req.code}`,
+      `<p>Olá equipe,</p><p>O prestador <strong>${currentUser.name}</strong> enviou a Nota Fiscal nº <strong>${invoiceData.number}</strong> da solicitação <strong>${req.code}</strong> (Valor: R$ ${invoiceData.amount.toFixed(2)}).</p><p>Acesse o sistema para conferência.</p>`
     );
     return true;
   };
@@ -1504,6 +1595,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       approved ? 'NF Aprovada' : 'NF Devolvida',
       `A Nota Fiscal da sua solicitação ${req.code} foi ${approved ? 'aprovada' : 'devolvida para correção'}.`,
       { recipientUid: req.operatorId }
+    );
+    notifyOperatorEmail(
+      req.operatorId,
+      `Nota Fiscal ${approved ? 'Aprovada' : 'Devolvida'} - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>A Nota Fiscal da solicitação <strong>${req.code}</strong> foi <strong>${approved ? 'aprovada' : 'devolvida para correção'}</strong>.</p>${comment ? `<p><strong>Obs:</strong> ${comment}</p>` : ''}`
     );
     return true;
   };
@@ -1620,6 +1716,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Prestação Enviada',
       `Prestação de contas de ${req.code} (${req.operatorName}) enviada para análise.`,
       { recipientRoles: ['admin', 'financeiro'] }
+    );
+    notifyCoordinatorsEmail(
+      `Prestação de Contas Enviada - ${req.code}`,
+      `<p>Olá equipe,</p><p>O colaborador <strong>${currentUser.name}</strong> enviou a prestação de contas da solicitação <strong>${req.code}</strong> (Total despesas: R$ ${totalExpenses.toFixed(2)}).</p><p>Acesse o sistema para conferência.</p>`
     );
     return true;
   };
@@ -1915,6 +2015,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'Prestação Analisada',
       `Sua prestação de contas de ${req.code} foi ${approved ? 'aprovada' : 'devolvida para ajustes'}.`,
       { recipientUid: req.operatorId }
+    );
+    notifyOperatorEmail(
+      req.operatorId,
+      `Prestação de Contas ${approved ? 'Aprovada' : 'Devolvida para Ajustes'} - ${req.code}`,
+      `<p>Olá <strong>${req.operatorName}</strong>,</p><p>Sua prestação de contas da solicitação <strong>${req.code}</strong> foi <strong>${approved ? 'aprovada' : 'devolvida para ajustes'}</strong>.</p>${comment ? `<p><strong>Obs:</strong> ${comment}</p>` : ''}`
     );
   };
 
@@ -2596,6 +2701,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notifications,
         markNotificationAsRead,
         markAllNotificationsAsRead,
+        mailLogs,
+        testSendEmail,
       }}
     >
       {children}
