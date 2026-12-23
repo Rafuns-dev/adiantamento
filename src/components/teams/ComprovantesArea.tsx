@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { useChat } from '../../context/ChatContext';
 import { AdvanceRequest, ComprovanteServico, ExpenseCategory, NotaFiscalEquipe } from '../../types';
 import { DocumentViewerModal } from '../DocumentViewerModal';
 import { RollbackModal } from '../RollbackModal';
@@ -28,6 +29,7 @@ import {
   RotateCcw,
   Check,
   XCircle,
+  MessageSquare,
 } from 'lucide-react';
 
 interface StagedComprovanteItem {
@@ -58,6 +60,8 @@ export const ComprovantesArea: React.FC = () => {
     resolveAuthenticatedStorageUrl,
     syncError,
   } = useApp();
+  const { openChatForRequest } = useChat();
+  const [openingChat, setOpeningChat] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<'Aguardando comprovante' | 'Comprovada' | 'ALL'>(
     'Aguardando comprovante'
@@ -1645,6 +1649,23 @@ export const ComprovantesArea: React.FC = () => {
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={openingChat}
+                  onClick={async () => {
+                    setOpeningChat(true);
+                    const ok = await openChatForRequest(selectedRequest);
+                    setOpeningChat(false);
+                    if (ok) {
+                      clearPendingAttachments();
+                      setSelectedRequestId(null);
+                    }
+                  }}
+                  className="px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-600 text-teal-300 hover:text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span className="hidden sm:inline">{openingChat ? 'Abrindo...' : 'Conversar'}</span>
+                </button>
                 {selectedRequest.status !== 'Finalizado' && (
                   isAdmin ? (
                     <button

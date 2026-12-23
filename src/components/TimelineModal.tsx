@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { AdvanceRequest } from '../types';
-import { X, CheckCircle, Clock, Shield, User, FileText, DollarSign, KeyRound, Eye, Receipt } from 'lucide-react';
+import { X, CheckCircle, Clock, Shield, User, FileText, DollarSign, KeyRound, Eye, Receipt, MessageSquare } from 'lucide-react';
 import { DocumentViewerModal } from './DocumentViewerModal';
 import { formatDateBR, formatDateTimeBR } from '../utils/dateHelpers';
+import { useChat } from '../context/ChatContext';
 
 interface TimelineModalProps {
   request: AdvanceRequest;
@@ -10,6 +11,8 @@ interface TimelineModalProps {
 }
 
 export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }) => {
+  const { openChatForRequest } = useChat();
+  const [openingChat, setOpeningChat] = useState(false);
   const [viewingDoc, setViewingDoc] = useState<{
     title: string;
     fileName: string;
@@ -203,7 +206,21 @@ export const TimelineModal: React.FC<TimelineModalProps> = ({ request, onClose }
         </div>
 
         {/* Footer */}
-        <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex justify-end">
+        <div className="bg-slate-50 px-6 py-4 border-t border-slate-200 flex items-center justify-between gap-3">
+          <button
+            type="button"
+            disabled={openingChat}
+            onClick={async () => {
+              setOpeningChat(true);
+              const ok = await openChatForRequest(request);
+              setOpeningChat(false);
+              if (ok) onClose();
+            }}
+            className="px-4 py-2 bg-teal-600 hover:bg-teal-500 text-white rounded-xl text-sm font-bold inline-flex items-center gap-2 transition-colors disabled:opacity-50"
+          >
+            <MessageSquare className="w-4 h-4" />
+            <span>{openingChat ? 'Abrindo...' : 'Conversar'}</span>
+          </button>
           <button
             onClick={onClose}
             className="px-5 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-sm font-medium transition-colors"

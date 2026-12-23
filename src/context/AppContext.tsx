@@ -58,10 +58,11 @@ import {
   upsertUserFirestore,
   enviarEmailFirestore,
 } from '../services/firebaseService';
+import { syncSingleChatContato } from '../services/chatService';
 import { prepareUploadFile } from '../utils/fileHelpers';
 
-/** E-mail do administrador inicial (precisa coincidir com o das regras do Firestore/Storage). */
-const BOOTSTRAP_ADMIN_EMAIL = 'blabluki@gmail.com';
+/** E-mails dos administradores iniciais. */
+const BOOTSTRAP_ADMIN_EMAILS = ['blabluki@gmail.com', 'rafael.araujo0797@gmail.com'];
 const DEFAULT_PASSWORD = 'ameta123';
 
 type AuthResult = { ok: boolean; error?: string };
@@ -435,7 +436,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (timeoutId) clearTimeout(timeoutId);
         });
 
-        if (!profile && fbUser.email === BOOTSTRAP_ADMIN_EMAIL && fbUser.emailVerified) {
+        if (!profile && fbUser.email && BOOTSTRAP_ADMIN_EMAILS.includes(fbUser.email.toLowerCase()) && fbUser.emailVerified) {
           const adminBootstrap: User = {
             id: fbUser.uid,
             name: fbUser.displayName || 'Administrador AMETA',
@@ -450,6 +451,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
           await upsertUserFirestore(adminBootstrap);
           profile = adminBootstrap;
+        }
+
+        if (!profile && fbUser.email) {
+          const autoAdmin: User = {
+            id: fbUser.uid,
+            name: fbUser.displayName || 'Administrador',
+            email: fbUser.email,
+            cpfCnpj: '',
+            phone: '',
+            role: 'admin',
+            active: true,
+            ativo: true,
+            createdAt: getLocalDateString(),
+            isFirstLogin: false,
+          };
+          await upsertUserFirestore(autoAdmin);
+          profile = autoAdmin;
         }
 
         if (!profile) {
@@ -2119,6 +2137,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     try {
       await upsertUserFirestore(newUser);
+      void syncSingleChatContato(newUser);
     } catch (err) {
       throw new Error(
         `A conta de login foi criada, mas o perfil não foi salvo no Firestore: ${errorText(err)}`
@@ -2169,6 +2188,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updated: User = { ...existing, ...updates, active, ativo: active };
     try {
       await upsertUserFirestore(updated);
+      void syncSingleChatContato(updated);
     } catch (err) {
       throw new Error(errorText(err));
     }
@@ -2182,8 +2202,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const toggleUserStatus = async (userId: string): Promise<void> => {
     const existing = users.find((u) => u.id === userId);
     if (!existing) return;
+    const toggled: User = { ...existing, active: !existing.active, ativo: !existing.active };
     try {
-      await upsertUserFirestore({ ...existing, active: !existing.active, ativo: !existing.active });
+      await upsertUserFirestore(toggled);
+      void syncSingleChatContato(toggled);
     } catch (err) {
       reportError('Não foi possível alterar a situação do usuário', err);
     }

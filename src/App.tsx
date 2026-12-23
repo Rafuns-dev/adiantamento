@@ -1,5 +1,6 @@
 import React, { Suspense, lazy, useState, useEffect } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { ChatProvider, useChat } from './context/ChatContext';
 import { Sidebar } from './components/Sidebar';
 import { Header } from './components/Header';
 import { LoginScreen } from './components/LoginScreen';
@@ -79,6 +80,9 @@ const ComprovantesArea = lazy(() =>
 const ReimbursementsView = lazy(() =>
   import('./components/reimbursements/ReimbursementsView').then((m) => ({ default: m.ReimbursementsView }))
 );
+const MensagensView = lazy(() =>
+  import('./components/chat/MensagensView').then((m) => ({ default: m.MensagensView }))
+);
 
 const TabFallback = () => (
   <div className="flex items-center justify-center py-16 text-xs font-semibold text-slate-500">
@@ -98,10 +102,15 @@ function isPublicCadastroUrl(): boolean {
 
 function MainContent() {
   const { currentUser, activeRole, authReady, syncError, dismissSyncError } = useApp();
+  const { registerChatNavigator, chatError, clearChatError } = useChat();
   const [currentTab, setCurrentTab] = useState('op-dashboard');
   const [collapsed, setCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showPublicForm, setShowPublicForm] = useState<boolean>(() => isPublicCadastroUrl());
+
+  useEffect(() => {
+    registerChatNavigator(setCurrentTab);
+  }, [registerChatNavigator]);
 
   useEffect(() => {
     if (!currentUser) return;
@@ -139,6 +148,7 @@ function MainContent() {
   const renderContent = () => {
     // Hard isolation for Equipe de Vistoria – Notas
     if (currentUser.role === 'vistoria_nota') {
+      if (currentTab === 'mensagens') return <MensagensView />;
       if (currentTab === 'nota-fiscais') return <NotaFiscaisArea />;
       if (currentTab === 'reembolsos' || currentTab === 'nota-reembolsos') return <ReimbursementsView />;
       return <NotaTeamDashboard setCurrentTab={setCurrentTab} />;
@@ -146,6 +156,7 @@ function MainContent() {
 
     // Hard isolation for Equipe Vistoria Ameta – Comprovantes
     if (currentUser.role === 'vistoria_ameta') {
+      if (currentTab === 'mensagens') return <MensagensView />;
       if (currentTab === 'ameta-comprovantes') return <ComprovantesArea />;
       if (currentTab === 'ameta-new-request') return <NewRequestModal setCurrentTab={setCurrentTab} />;
       if (currentTab === 'ameta-requests') return <MyRequests />;
@@ -154,6 +165,8 @@ function MainContent() {
     }
 
     switch (currentTab) {
+      case 'mensagens':
+        return <MensagensView />;
       case 'nota-dashboard':
         return currentUser.role === 'operador' ? (
           <OperatorDashboard setCurrentTab={setCurrentTab} />
@@ -253,6 +266,22 @@ function MainContent() {
         </div>
       )}
 
+      {!syncError && chatError && currentTab !== 'mensagens' && (
+        <div
+          role="alert"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[60] w-[92%] max-w-xl bg-red-600 text-white rounded-2xl shadow-2xl px-4 py-3 text-xs font-semibold flex items-start gap-3"
+        >
+          <span className="flex-1">{chatError}</span>
+          <button
+            type="button"
+            onClick={clearChatError}
+            className="shrink-0 underline font-bold"
+          >
+            Fechar
+          </button>
+        </div>
+      )}
+
       <Sidebar
         currentTab={currentTab}
         setCurrentTab={setCurrentTab}
@@ -280,7 +309,9 @@ export default function App() {
   return (
     <ErrorBoundary>
       <AppProvider>
-        <MainContent />
+        <ChatProvider>
+          <MainContent />
+        </ChatProvider>
       </AppProvider>
     </ErrorBoundary>
   );

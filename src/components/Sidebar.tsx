@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
+import { useChat } from '../context/ChatContext';
 import {
   LayoutDashboard,
   FilePlus,
@@ -18,7 +19,7 @@ import {
   FileSpreadsheet,
   ArrowRightLeft,
   X,
-  Mail,
+  MessageSquare,
 } from 'lucide-react';
 import { ROLE_META } from '../utils/roleConfig';
 
@@ -36,6 +37,7 @@ interface MenuItem {
   label: string;
   icon: React.ReactNode;
   badge?: number;
+  badgeVariant?: 'default' | 'danger';
   accentActive?: string;
 }
 
@@ -47,7 +49,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
-  const { requests, notasEquipe, mailLogs, currentUser } = useApp();
+  const { requests, notasEquipe, currentUser } = useApp();
+  const { totalUnread } = useChat();
 
   if (!currentUser) return null;
 
@@ -91,6 +94,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: notasEquipe.filter((n) => n.status === 'Emitida').length,
       accentActive: 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40',
     },
+    {
+      id: 'mensagens',
+      label: 'Mensagens',
+      icon: <MessageSquare className="w-5 h-5" />,
+      badge: totalUnread,
+      badgeVariant: 'danger',
+      accentActive: 'bg-indigo-600 text-white shadow-lg shadow-indigo-950/40',
+    },
   ];
 
   // Equipe Vistoria Ameta – Comprovantes (isolada)
@@ -127,6 +138,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       badge: requests.filter((r) => r.operatorId === currentUser.id).length,
       accentActive: 'bg-teal-600 text-white shadow-lg shadow-teal-950/40',
     },
+    {
+      id: 'mensagens',
+      label: 'Mensagens',
+      icon: <MessageSquare className="w-5 h-5" />,
+      badge: totalUnread,
+      badgeVariant: 'danger',
+      accentActive: 'bg-teal-600 text-white shadow-lg shadow-teal-950/40',
+    },
   ];
 
   const operatorMenuItems: MenuItem[] = [
@@ -143,6 +162,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'op-payments', label: 'Meus Pagamentos', icon: <DollarSign className="w-5 h-5" /> },
     { id: 'op-accountability', label: 'Prestação de Contas', icon: <Receipt className="w-5 h-5" /> },
     { id: 'op-history', label: 'Meu Histórico', icon: <History className="w-5 h-5" /> },
+    {
+      id: 'mensagens',
+      label: 'Mensagens',
+      icon: <MessageSquare className="w-5 h-5" />,
+      badge: totalUnread,
+      badgeVariant: 'danger',
+    },
   ];
 
   const financeAndAdminMenuItems: MenuItem[] = [
@@ -202,10 +228,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
       ).length,
     },
     { id: 'fin-reports', label: 'Relatórios', icon: <BarChart3 className="w-5 h-5" /> },
-    { id: 'fin-emails', label: 'E-mails do Sistema (Blaze)', icon: <Mail className="w-5 h-5" />, badge: mailLogs.length },
     ...(role === 'admin' || role === 'financeiro'
       ? [{ id: 'fin-users', label: 'Usuários', icon: <Users className="w-5 h-5" /> }]
       : []),
+    {
+      id: 'mensagens',
+      label: 'Mensagens',
+      icon: <MessageSquare className="w-5 h-5" />,
+      badge: totalUnread,
+      badgeVariant: 'danger',
+    },
     { id: 'fin-audit', label: 'Histórico e Auditoria', icon: <ShieldAlert className="w-5 h-5" /> },
   ];
 
@@ -323,17 +355,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 {item.badge !== undefined && item.badge > 0 && (
                   <span
                     className={`text-xs px-2 py-0.5 rounded-md font-bold tabular-nums ${
-                      isActive
-                        ? 'bg-black/25 text-white'
-                        : 'bg-slate-800 text-teal-400 border border-slate-700'
+                      item.badgeVariant === 'danger'
+                        ? 'bg-red-500 text-white'
+                        : isActive
+                          ? 'bg-black/25 text-white'
+                          : 'bg-slate-800 text-teal-400 border border-slate-700'
                     } ${isDesktopCollapsed ? 'md:hidden' : ''}`}
                   >
-                    {item.badge}
+                    {item.badge > 99 ? '99+' : item.badge}
                   </span>
                 )}
                 {isDesktopCollapsed && item.badge !== undefined && item.badge > 0 && (
-                  <span className="hidden md:flex absolute top-1.5 right-1.5 w-4 h-4 rounded-full bg-teal-500 text-white text-[10px] font-bold items-center justify-center tabular-nums">
-                    {item.badge}
+                  <span
+                    className={`hidden md:flex absolute top-1.5 right-1.5 w-4 h-4 rounded-full text-white text-[10px] font-bold items-center justify-center tabular-nums ${
+                      item.badgeVariant === 'danger' ? 'bg-red-500' : 'bg-teal-500'
+                    }`}
+                  >
+                    {item.badge > 9 ? '9+' : item.badge}
                   </span>
                 )}
               </button>

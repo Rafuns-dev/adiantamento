@@ -97,7 +97,7 @@ export interface ComprovanteServico {
 export interface AuditoriaEntry {
   id: string;
   acao: string;
-  entidade: 'cadastro' | 'nota' | 'comprovante' | 'usuario' | 'solicitacao';
+  entidade: 'cadastro' | 'nota' | 'comprovante' | 'usuario' | 'solicitacao' | 'chat';
   entidadeId: string;
   detalhes?: string;
   autorUid: string;
@@ -325,3 +325,54 @@ export interface MailLogEntry {
   };
 }
 
+// ==================== CHAT INTERNO ====================
+export type ChatTipo = 'solicitacao' | 'direto' | 'grupo';
+
+export type ChatAnexoMime = 'application/pdf' | 'image/jpeg' | 'image/png' | 'image/webp';
+
+export interface ChatAnexo {
+  nome: string;
+  tipo: ChatAnexoMime;
+  tamanho: number;
+  path: string;
+}
+
+export interface ChatUltimaMensagem {
+  texto: string;
+  autorNome: string;
+  em: string;
+}
+
+export interface ChatDoc {
+  id: string;
+  tipo: ChatTipo;
+  requestId?: string;
+  requestCode?: string;
+  titulo: string;
+  participantes: string[];
+  criadoPorUid: string;
+  criadoEm: string;
+  ultimaMensagem: ChatUltimaMensagem;
+  naoLidas: Record<string, number>;
+}
+
+export interface ChatMensagem {
+  id: string;
+  autorUid: string;
+  autorNome: string;
+  autorRole: UserRole;
+  texto: string;
+  anexos?: ChatAnexo[];
+  criadoEm: string;
+  removida?: boolean;
+  removidaPorUid?: string;
+  removidaPorNome?: string;
+  removidaEm?: string;
+}
+
+export interface ChatContato {
+  uid: string;
+  name: string;
+  role: UserRole;
+  ativo: boolean;
+}
