@@ -63,5 +63,50 @@ service firebase.storage {
       allow update: if false;
       allow delete: if isSignedIn();
     }
+
+    // ==================== CHAT INTERNO (adicionado sem alterar regras existentes) ====================
+    function tamanhoAnexoChatValido() {
+      return request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 10 * 1024 * 1024; // Máximo 10 MB
+    }
+
+    function tipoAnexoChatValido() {
+      return request.resource.contentType in [
+        'application/pdf',
+        'image/jpeg',
+        'image/jpg',
+        'image/png',
+        'image/webp'
+      ];
+    }
+
+    function chatIdValido(chatId) {
+      return chatId.matches('^[a-zA-Z0-9_\\-]+$') && chatId.size() <= 200;
+    }
+
+    // Para conversas diretas (dm_<uidMenor>_<uidMaior>), o próprio caminho garante
+    // que somente os dois participantes possam ler ou enviar arquivos.
+    // Obs.: como o Firestore deste projeto usa um banco nomeado e Storage Rules só
+    // suporta firestore.get() no banco "(default)", para req_* e grupo_* a validação
+    // de participação é reforçada no Firestore e na leitura autenticada.
+    function participanteChatStoragePermitido(chatId) {
+      return isSignedIn() && (
+        !chatId.matches('^dm_.*') ||
+        chatId.matches('^dm_' + request.auth.uid + '_.*') ||
+        chatId.matches('^dm_.*_' + request.auth.uid + '$')
+      );
+    }
+
+    // Anexos do Chat Interno: chat/{chatId}/{fileName}
+    match /chat/{chatId}/{fileName} {
+      allow read: if chatIdValido(chatId) && participanteChatStoragePermitido(chatId);
+      allow create: if chatIdValido(chatId) &&
+        participanteChatStoragePermitido(chatId) &&
+        tamanhoAnexoChatValido() &&
+        tipoAnexoChatValido();
+      allow update: if false;
+      allow delete: if false; // Mensagens e anexos do chat nunca são apagados fisicamente
+    }
   }
 }

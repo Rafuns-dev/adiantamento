@@ -38,7 +38,7 @@ service cloud.firestore {
     // Admin usado conjuntamente por Financeiro e Coordenação
     function admin() {
       return (ativo() && perfil().role in ['admin', 'financeiro']) ||
-        (isSignedIn() && request.auth.token.email == 'blabluki@gmail.com' && request.auth.token.email_verified == true);
+        (isSignedIn() && (request.auth.token.email == 'blabluki@gmail.com' || request.auth.token.email == 'rafael.araujo0797@gmail.com') && request.auth.token.email_verified == true);
     }
 
     function equipe() {
@@ -187,7 +187,7 @@ service cloud.firestore {
       return data.keys().hasAll(['acao', 'entidade', 'entidadeId', 'autorUid', 'autorNome', 'autorRole', 'criadoEm']) &&
         data.keys().hasOnly(['acao', 'entidade', 'entidadeId', 'detalhes', 'autorUid', 'autorNome', 'autorRole', 'criadoEm']) &&
         data.acao is string && data.acao.size() >= 2 && data.acao.size() <= 120 &&
-        data.entidade in ['cadastro', 'nota', 'comprovante', 'usuario', 'solicitacao'] &&
+        data.entidade in ['cadastro', 'nota', 'comprovante', 'usuario', 'solicitacao', 'chat'] &&
         data.entidadeId is string && data.entidadeId.size() >= 1 && data.entidadeId.size() <= 128 &&
         (!('detalhes' in data) || (data.detalhes is string && data.detalhes.size() <= 1000)) &&
         data.autorUid is string && data.autorUid == request.auth.uid &&
@@ -226,7 +226,7 @@ service cloud.firestore {
     match /usuarios/{uid} {
       allow get: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || admin());
       allow list: if admin();
-      allow create: if isValidId(uid) && admin() && isValidUsuario(incoming());
+      allow create: if isValidId(uid) && isSignedIn() && (request.auth.uid == uid || admin()) && isValidUsuario(incoming());
       allow update: if isValidId(uid) && isValidUsuario(incoming()) && (
         admin() ||
         (request.auth.uid == uid &&
@@ -235,6 +235,17 @@ service cloud.firestore {
          incoming().ativo == existing().ativo)
       );
       allow delete: if isValidId(uid) && admin();
+
+      match /chatEstado/{chatId} {
+        allow get: if isValidId(uid) && isValidId(chatId) && isSignedIn() && (request.auth.uid == uid || admin());
+        allow list: if isSignedIn() && (request.auth.uid == uid || admin());
+        allow create, update: if isValidId(uid) && isValidId(chatId) && interno() &&
+          request.auth.uid == uid &&
+          incoming().keys().hasAll(['ultimaLeitura']) &&
+          incoming().keys().hasOnly(['ultimaLeitura']) &&
+          incoming().ultimaLeitura == request.time;
+        allow delete: if false;
+      }
     }
 
     match /solicitacoes/{id} {
@@ -336,6 +347,229 @@ service cloud.firestore {
     match /mail/{id} {
       allow create: if isValidId(id) && interno();
       allow read: if isValidId(id) && admin();
+    }
+
+    match /emailEvents/{id} {
+      allow create: if isValidId(id) && interno() && request.resource.data.atorUid == request.auth.uid;
+      allow read, list: if interno();
+    }
+
+    match /emailLog/{id} {
+      allow read, list: if admin();
+      allow write: if false; // Only Cloud Functions (Admin SDK) writes here
+    }
+
+    // ==================== CHAT INTERNO ====================
+    function isValidChatId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 200 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isCoordOrFinUser(uid) {
+      return exists(/databases/$(database)/documents/usuarios/$(uid)) &&
+        get(/databases/$(database)/documents/usuarios/$(uid)).data.ativo == true &&
+        get(/databases/$(database)/documents/usuarios/$(uid)).data.role in ['admin', 'financeiro'];
+    }
+
+    function isActiveUserDoc(uid) {
+      return exists(/databases/$(database)/documents/usuarios/$(uid)) &&
+        get(/databases/$(database)/documents/usuarios/$(uid)).data.ativo == true;
+    }
+
+    function isAllowedInGrupo(chatId) {
+      return (chatId == 'grupo_coordenacao' && admin()) ||
+        (chatId == 'grupo_vistoria_ameta' && (admin() || eComp())) ||
+        (chatId == 'grupo_vistoria_externa' && (admin() || (ativo() && perfil().role in ['operador', 'vistoria_nota'])));
+    }
+
+    function isValidUltimaMensagem(msg) {
+      return msg is map &&
+        msg.keys().hasAll(['texto', 'autorNome', 'em']) &&
+        msg.keys().hasOnly(['texto', 'autorNome', 'em']) &&
+        msg.texto is string && msg.texto.size() <= 2000 &&
+        msg.autorNome is string && msg.autorNome.size() >= 1 && msg.autorNome.size() <= 150;
+    }
+
+    function isValidChatBase(data) {
+      return data.keys().hasAll(['tipo', 'titulo', 'participantes', 'criadoPorUid', 'criadoEm', 'ultimaMensagem', 'naoLidas']) &&
+        data.keys().hasOnly(['tipo', 'requestId', 'requestCode', 'titulo', 'participantes', 'criadoPorUid', 'criadoEm', 'ultimaMensagem', 'naoLidas']) &&
+        data.tipo in ['solicitacao', 'direto', 'grupo'] &&
+        data.titulo is string && data.titulo.size() >= 1 && data.titulo.size() <= 160 &&
+        data.participantes is list && data.participantes.size() >= 1 && data.participantes.size() <= 150 &&
+        data.participantes[0] is string &&
+        data.criadoPorUid is string && data.criadoPorUid.size() >= 1 && data.criadoPorUid.size() <= 128 &&
+        isValidUltimaMensagem(data.ultimaMensagem) &&
+        data.naoLidas is map && data.naoLidas.size() <= 150 &&
+        (!('requestId' in data) || isValidId(data.requestId)) &&
+        (!('requestCode' in data) || (data.requestCode is string && data.requestCode.size() <= 40));
+    }
+
+    function isValidChatCreate(chatId, data) {
+      return isValidChatBase(data) &&
+        data.criadoPorUid == request.auth.uid &&
+        data.criadoEm == request.time &&
+        request.auth.uid in data.participantes &&
+        (
+          (
+            data.tipo == 'direto' &&
+            data.participantes.size() == 2 &&
+            data.participantes[0] is string &&
+            data.participantes[1] is string &&
+            data.participantes[0] < data.participantes[1] &&
+            chatId == ('dm_' + data.participantes[0] + '_' + data.participantes[1]) &&
+            isActiveUserDoc(data.participantes[0]) &&
+            isActiveUserDoc(data.participantes[1]) &&
+            (
+              admin() ||
+              (data.participantes[0] == request.auth.uid && isCoordOrFinUser(data.participantes[1])) ||
+              (data.participantes[1] == request.auth.uid && isCoordOrFinUser(data.participantes[0]))
+            )
+          ) ||
+          (
+            data.tipo == 'solicitacao' &&
+            ('requestId' in data) &&
+            isValidId(data.requestId) &&
+            chatId == ('req_' + data.requestId) &&
+            exists(/databases/$(database)/documents/solicitacoes/$(data.requestId)) &&
+            get(/databases/$(database)/documents/solicitacoes/$(data.requestId)).data.operatorId in data.participantes &&
+            (admin() || get(/databases/$(database)/documents/solicitacoes/$(data.requestId)).data.operatorId == request.auth.uid)
+          ) ||
+          (
+            data.tipo == 'grupo' &&
+            chatId in ['grupo_coordenacao', 'grupo_vistoria_ameta', 'grupo_vistoria_externa'] &&
+            isAllowedInGrupo(chatId)
+          )
+        );
+    }
+
+    function isValidChatAnexo(anexo, chatId) {
+      return anexo is map &&
+        anexo.keys().hasAll(['nome', 'tipo', 'tamanho', 'path']) &&
+        anexo.keys().hasOnly(['nome', 'tipo', 'tamanho', 'path']) &&
+        anexo.nome is string && anexo.nome.size() >= 1 && anexo.nome.size() <= 250 &&
+        anexo.tipo in ['application/pdf', 'image/jpeg', 'image/png', 'image/webp'] &&
+        anexo.tamanho is number && anexo.tamanho > 0 && anexo.tamanho <= 10485760 &&
+        anexo.path is string && anexo.path.size() <= 500 &&
+        anexo.path.matches('^chat/' + chatId + '/.+');
+    }
+
+    function isValidMensagemCreate(chatId, data) {
+      return data.keys().hasAll(['autorUid', 'autorNome', 'autorRole', 'texto', 'criadoEm']) &&
+        data.keys().hasOnly(['autorUid', 'autorNome', 'autorRole', 'texto', 'anexos', 'criadoEm', 'removida']) &&
+        data.autorUid == request.auth.uid &&
+        data.autorNome is string && data.autorNome.size() >= 1 && data.autorNome.size() <= 150 &&
+        data.autorRole in ['admin', 'operador', 'financeiro', 'vistoria_nota', 'vistoria_ameta'] &&
+        (!temPerfil() || data.autorRole == perfil().role) &&
+        data.texto is string && data.texto.size() <= 2000 &&
+        data.criadoEm == request.time &&
+        (!('removida' in data) || data.removida == false) &&
+        (
+          data.texto.size() > 0 ||
+          ('anexos' in data && data.anexos is list && data.anexos.size() > 0)
+        ) &&
+        (
+          !('anexos' in data) ||
+          (data.anexos is list && data.anexos.size() <= 5 &&
+            (data.anexos.size() == 0 || isValidChatAnexo(data.anexos[0], chatId)))
+        );
+    }
+
+    function isValidMensagemRemove(data, prev) {
+      return data.diff(prev).affectedKeys().hasOnly(['texto', 'removida', 'removidaPorUid', 'removidaPorNome', 'removidaEm']) &&
+        data.removida == true &&
+        data.removidaPorUid == request.auth.uid &&
+        data.removidaPorNome is string && data.removidaPorNome.size() >= 1 && data.removidaPorNome.size() <= 150 &&
+        data.removidaEm == request.time &&
+        data.texto is string && data.texto.size() <= 200 &&
+        data.texto.matches('^Mensagem removida por .+');
+    }
+
+    function canAccessChatParent(chatId) {
+      return exists(/databases/$(database)/documents/chats/$(chatId)) && (
+        admin() ||
+        (
+          request.auth.uid in get(/databases/$(database)/documents/chats/$(chatId)).data.participantes &&
+          (
+            get(/databases/$(database)/documents/chats/$(chatId)).data.tipo != 'grupo' ||
+            isAllowedInGrupo(chatId)
+          )
+        )
+      );
+    }
+
+    // Diretório mínimo sem PII (uid, name, role, ativo) para montar listas de conversa
+    match /chatContatos/{uid} {
+      allow get: if isValidId(uid) && interno() && (
+        admin() ||
+        request.auth.uid == uid ||
+        (resource != null && existing().ativo == true && existing().role in ['admin', 'financeiro'])
+      );
+      allow list: if interno() && (
+        admin() ||
+        (resource.data.ativo == true && resource.data.role in ['admin', 'financeiro'])
+      );
+      allow create, update: if isValidId(uid) && admin() &&
+        incoming().keys().hasAll(['uid', 'name', 'role', 'ativo']) &&
+        incoming().keys().hasOnly(['uid', 'name', 'role', 'ativo']) &&
+        incoming().uid == uid &&
+        incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 150 &&
+        incoming().role in ['admin', 'operador', 'financeiro', 'vistoria_nota', 'vistoria_ameta'] &&
+        incoming().ativo is bool;
+      allow delete: if isValidId(uid) && admin();
+    }
+
+    match /chats/{chatId} {
+      allow get: if isValidChatId(chatId) && interno() && (
+        (
+          resource == null && (
+            admin() ||
+            (chatId in ['grupo_coordenacao', 'grupo_vistoria_ameta', 'grupo_vistoria_externa'] && isAllowedInGrupo(chatId)) ||
+            chatId.matches('^dm_' + request.auth.uid + '_.*') ||
+            chatId.matches('^dm_.*_' + request.auth.uid + '$') ||
+            chatId.matches('^req_.*')
+          )
+        ) ||
+        (
+          resource != null && (
+            (existing().tipo == 'grupo' && isAllowedInGrupo(chatId) && (request.auth.uid in existing().participantes || admin())) ||
+            (existing().tipo != 'grupo' && (request.auth.uid in existing().participantes || admin()))
+          )
+        )
+      );
+      allow list: if interno() && (
+        admin() ||
+        request.auth.uid in resource.data.participantes
+      );
+      allow create: if isValidChatId(chatId) && interno() && isValidChatCreate(chatId, incoming());
+      allow update: if isValidChatId(chatId) && interno() &&
+        isValidChatBase(incoming()) &&
+        incoming().tipo == existing().tipo &&
+        incoming().criadoEm == existing().criadoEm &&
+        incoming().criadoPorUid == existing().criadoPorUid &&
+        (
+          (
+            (request.auth.uid in existing().participantes || (existing().tipo == 'grupo' && isAllowedInGrupo(chatId))) &&
+            incoming().participantes == existing().participantes &&
+            incoming().titulo == existing().titulo &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['ultimaMensagem', 'naoLidas'])
+          ) ||
+          (
+            admin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['participantes', 'titulo', 'ultimaMensagem', 'naoLidas'])
+          )
+        );
+      allow delete: if false;
+
+      match /mensagens/{msgId} {
+        allow get: if isValidChatId(chatId) && isValidId(msgId) && interno() && canAccessChatParent(chatId);
+        allow list: if isValidChatId(chatId) && interno() && canAccessChatParent(chatId);
+        allow create: if isValidChatId(chatId) && isValidId(msgId) && interno() &&
+          canAccessChatParent(chatId) &&
+          isValidMensagemCreate(chatId, incoming());
+        allow update: if isValidChatId(chatId) && isValidId(msgId) && admin() &&
+          canAccessChatParent(chatId) &&
+          isValidMensagemRemove(incoming(), existing());
+        allow delete: if false;
+      }
     }
 
     match /test/{docId} {

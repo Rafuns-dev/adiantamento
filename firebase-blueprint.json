@@ -125,11 +125,11 @@
     },
     "Auditoria": {
       "title": "Log de Auditoria",
-      "description": "Registro imutável de criação/edição de notas, envio de comprovantes, downloads e conclusões.",
+      "description": "Registro imutável de criação/edição de notas, envio de comprovantes, downloads, chat e conclusões.",
       "type": "object",
       "properties": {
         "acao": { "type": "string", "minLength": 2, "maxLength": 120 },
-        "entidade": { "type": "string", "enum": ["cadastro", "nota", "comprovante", "usuario", "solicitacao"] },
+        "entidade": { "type": "string", "enum": ["cadastro", "nota", "comprovante", "usuario", "solicitacao", "chat"] },
         "entidadeId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "detalhes": { "type": "string", "maxLength": 1000 },
         "autorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -154,12 +154,84 @@
         "criadoEm": { "type": "string", "format": "date-time" }
       },
       "required": ["title", "message", "date", "recipientUid", "recipientRoles", "readBy", "senderUid", "criadoEm"]
+    },
+    "ChatContato": {
+      "title": "Contato de Chat (sem PII)",
+      "description": "Diretório público-autenticado mínimo sem e-mail/CPF/telefone para montar conversas.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "role": { "type": "string", "enum": ["admin", "operador", "financeiro", "vistoria_nota", "vistoria_ameta"] },
+        "ativo": { "type": "boolean" }
+      },
+      "required": ["uid", "name", "role", "ativo"]
+    },
+    "Chat": {
+      "title": "Conversa do Chat Interno",
+      "description": "Sala de conversa vinculada a solicitação, direta (1:1) ou grupo fixo por equipe.",
+      "type": "object",
+      "properties": {
+        "tipo": { "type": "string", "enum": ["solicitacao", "direto", "grupo"] },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "requestCode": { "type": "string", "maxLength": 40 },
+        "titulo": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "participantes": { "type": "array", "description": "Lista limitada de UIDs participantes ativos." },
+        "criadoPorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "criadoEm": { "type": "string", "format": "date-time" },
+        "ultimaMensagem": { "type": "object", "description": "Resumo da última mensagem {texto, autorNome, em}." },
+        "naoLidas": { "type": "object", "description": "Mapa { [uid]: numero } de mensagens não lidas." }
+      },
+      "required": ["tipo", "titulo", "participantes", "criadoPorUid", "criadoEm", "ultimaMensagem", "naoLidas"]
+    },
+    "ChatMensagem": {
+      "title": "Mensagem do Chat",
+      "description": "Mensagem imutável (soft delete apenas por admin).",
+      "type": "object",
+      "properties": {
+        "autorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "autorNome": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "autorRole": { "type": "string", "enum": ["admin", "operador", "financeiro", "vistoria_nota", "vistoria_ameta"] },
+        "texto": { "type": "string", "maxLength": 2000 },
+        "anexos": { "type": "array", "description": "Até 5 anexos (PDF/JPG/PNG/WEBP, até 10 MB cada)." },
+        "criadoEm": { "type": "string", "format": "date-time" },
+        "removida": { "type": "boolean" },
+        "removidaPorUid": { "type": "string", "maxLength": 128 },
+        "removidaPorNome": { "type": "string", "maxLength": 150 },
+        "removidaEm": { "type": "string", "format": "date-time" }
+      },
+      "required": ["autorUid", "autorNome", "autorRole", "texto", "criadoEm"]
+    },
+    "ChatEstado": {
+      "title": "Estado de Leitura do Chat",
+      "description": "Última leitura do usuário em uma conversa.",
+      "type": "object",
+      "properties": {
+        "ultimaLeitura": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ultimaLeitura"]
     }
   },
   "firestore": {
     "/usuarios/{uid}": {
       "schema": { "$ref": "#/entities/Usuario" },
       "description": "Perfis de acesso e papéis dos usuários do painel AMETA."
+    },
+    "/usuarios/{uid}/chatEstado/{chatId}": {
+      "schema": { "$ref": "#/entities/ChatEstado" },
+      "description": "Registro da última leitura de cada conversa por usuário."
+    },
+    "/chatContatos/{uid}": {
+      "schema": { "$ref": "#/entities/ChatContato" },
+      "description": "Diretório mínimo sem PII de contatos do chat."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/Chat" },
+      "description": "Salas de chat (solicitacao, direto, grupo) com IDs determinísticos."
+    },
+    "/chats/{chatId}/mensagens/{msgId}": {
+      "schema": { "$ref": "#/entities/ChatMensagem" },
+      "description": "Mensagens imutáveis de cada conversa."
     },
     "/cadastros/{cadastroId}": {
       "schema": { "$ref": "#/entities/CadastroPrestador" },
